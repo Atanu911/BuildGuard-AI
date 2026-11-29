@@ -26,7 +26,15 @@ function applyTheme(resolved: 'dark' | 'light') {
   }
 }
 
-const savedMode = (localStorage.getItem(THEME_STORAGE_KEY) as ThemeMode) || 'dark';
+function readSavedMode(): ThemeMode {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw === 'dark' || raw === 'light' || raw === 'system') return raw;
+  } catch {}
+  return 'dark';
+}
+
+const savedMode = readSavedMode();
 const initialResolved = getResolved(savedMode);
 applyTheme(initialResolved);
 

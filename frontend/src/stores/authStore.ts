@@ -23,10 +23,33 @@ interface AuthState {
   clearError: () => void;
 }
 
+function safeReadUser(): User | null {
+  try {
+    const raw = localStorage.getItem('buildguard_user');
+    if (!raw || raw === 'undefined' || raw === 'null') return null;
+    return JSON.parse(raw) as User;
+  } catch {
+    try {
+      localStorage.removeItem('buildguard_user');
+    } catch {}
+    return null;
+  }
+}
+
+function safeReadToken(): string | null {
+  try {
+    const token = localStorage.getItem('buildguard_token');
+    if (!token || token === 'undefined' || token === 'null') return null;
+    return token;
+  } catch {
+    return null;
+  }
+}
+
 export const useAuthStore = create<AuthState>((set) => ({
-  user: JSON.parse(localStorage.getItem('buildguard_user') || 'null'),
-  token: localStorage.getItem('buildguard_token'),
-  isAuthenticated: !!localStorage.getItem('buildguard_token'),
+  user: safeReadUser(),
+  token: safeReadToken(),
+  isAuthenticated: !!safeReadToken(),
   isLoading: false,
   error: null,
 
