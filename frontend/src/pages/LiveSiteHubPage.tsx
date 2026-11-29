@@ -492,6 +492,7 @@ export const LiveSiteHubPage: React.FC = () => {
                 activeCam={activeCam}
                 windSpeedKmh={crane?.wind_speed_kmh ?? 24.8}
                 isLandmark={projId === 2 || (currentProject?.name || '').toLowerCase().includes('itc')}
+                numFloors={currentProject?.num_floors}
               />
               <div className="absolute inset-x-0 h-0.5 bg-gradient-to-r from-transparent via-[#22D3EE]/70 to-transparent animate-pulse pointer-events-none" style={{ top: '35%' }} />
 

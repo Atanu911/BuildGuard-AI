@@ -37,7 +37,7 @@ const SCAN_STATIONS = [
 ];
 
 export const Open3DLabPage: React.FC = () => {
-  const { currentProject, activeProjectId } = useProjectStore();
+  const { currentProject, activeProjectId, setCurrentProject } = useProjectStore();
   const [projects, setProjects] = useState<any[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<number>(
     currentProject?.id || activeProjectId || 1
@@ -49,7 +49,7 @@ export const Open3DLabPage: React.FC = () => {
   const [stationIdx, setStationIdx] = useState(0);
 
   const [archGlbUrl, setArchGlbUrl] = useState<string | null>(null);
-  const [archCloudMeta, setArchCloudMeta] = useState<{ engine: string; pointCount: number } | null>(null);
+  const [archCloudMeta, setArchCloudMeta] = useState<{ engine: string; pointCount: number; source?: string } | null>(null);
   const [planesResult, setPlanesResult] = useState<any>(null);
   const [clustersResult, setClustersResult] = useState<any>(null);
   const [heatmapResult, setHeatmapResult] = useState<any>(null);
@@ -63,11 +63,18 @@ export const Open3DLabPage: React.FC = () => {
       .list()
       .then((res) => {
         setProjects(res.data || []);
-        if (currentProject?.id) setSelectedProjectId(currentProject.id);
-        else if (res.data?.length) setSelectedProjectId(res.data[0].id);
+        if (!currentProject?.id && res.data?.length) {
+          setSelectedProjectId(res.data[0].id);
+        }
       })
       .catch(() => {});
     open3dAPI.status().then((res) => setCapabilities(res.data)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (currentProject?.id && currentProject.id !== selectedProjectId) {
+      setSelectedProjectId(currentProject.id);
+    }
   }, [currentProject?.id]);
 
   const runPipeline = async (mode: PipelineMode, overrideStationIdx?: number) => {
@@ -84,6 +91,7 @@ export const Open3DLabPage: React.FC = () => {
         setArchCloudMeta({
           engine: cloudRes.data?.engine || 'Open3D C++ Architectural Twin',
           pointCount: cloudRes.data?.point_count || 6500,
+          source: cloudRes.data?.source,
         });
         toast.success('Built real-time Open3D C++ Architectural .GLB Twin!');
       } else if (mode === 'planes') {
@@ -126,6 +134,14 @@ export const Open3DLabPage: React.FC = () => {
 
   useEffect(() => {
     if (selectedProjectId) {
+      setPlanesResult(null);
+      setClustersResult(null);
+      setHeatmapResult(null);
+      setMeshResult(null);
+      setVisibilityResult(null);
+      setBpaResult(null);
+      setMultiwayResult(null);
+      setArchCloudMeta(null);
       runPipeline('arch_glb');
     }
   }, [selectedProjectId]);
@@ -299,7 +315,12 @@ export const Open3DLabPage: React.FC = () => {
             <Building className="w-3.5 h-3.5 text-accent-cyan" />
             <select
               value={selectedProjectId}
-              onChange={(e) => setSelectedProjectId(Number(e.target.value))}
+              onChange={(e) => {
+                const nextId = Number(e.target.value);
+                setSelectedProjectId(nextId);
+                const found = projects.find((p) => p.id === nextId);
+                if (found) setCurrentProject(found);
+              }}
               className="bg-transparent font-semibold text-text-primary focus:outline-none cursor-pointer"
             >
               {projects.map((p) => (
@@ -402,7 +423,9 @@ export const Open3DLabPage: React.FC = () => {
                   isl-org/Open3D C++ Architectural Structure &amp; PBR .GLB Export
                 </p>
                 <p className="text-text-secondary leading-relaxed">
-                  Constructs the multi-storey stepped podium, colonnade piers, curtain-wall facade bays, dual RCC shear core, and transfer truss directly in Open3D C++ (<code>o3d.t.geometry.TriangleMesh</code>), samples {archCloudMeta?.pointCount?.toLocaleString() || '6,500'} surface points, and streams the upright Y-Up <code>.GLB</code> twin to WebGL.
+                  {archCloudMeta?.source && !archCloudMeta.source.includes('Digital Twin')
+                    ? `Normalizes and streams the project BIM asset (${archCloudMeta.source}) via Open3D C++ (o3d.t.geometry.TriangleMesh), samples ${archCloudMeta?.pointCount?.toLocaleString() || '6,500'} surface points, and exports the upright Y-Up .GLB twin to WebGL.`
+                    : `Constructs the multi-storey architectural structure directly in Open3D C++ (o3d.t.geometry.TriangleMesh), samples ${archCloudMeta?.pointCount?.toLocaleString() || '6,500'} surface points, and streams the upright Y-Up .GLB twin to WebGL.`}
                 </p>
               </div>
               <button

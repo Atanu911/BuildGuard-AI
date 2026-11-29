@@ -79,7 +79,7 @@ async def upload_defect_photo(
 
     model_status_info = DefectService.get_model_status()
     model_status = "ready" if model_status_info["model_ready"] else "pending_training"
-    model_engine = "yolov8_defect_detector" if model_status_info["model_ready"] else "yolo_pending_training"
+    model_engine = model_status_info.get("active_engine", "opencv_structural_cv_hybrid")
 
     inspection = DefectInspection(
         project_id=project_id,
@@ -151,8 +151,11 @@ def run_defect_detection(
     # Remove previous automated predictions on re-run while preserving manual engineer pins
     db.query(SurfaceDefect).filter(
         SurfaceDefect.inspection_id == inspection.id,
-        SurfaceDefect.source == "yolo_model",
-    ).delete()
+        SurfaceDefect.source.in_(["yolo_model", "opencv_structural_cv", "openai_vision", "ultralytics_cloud_api"]),
+    ).delete(synchronize_session=False)
+
+    status_info = DefectService.get_model_status()
+    active_engine = getattr(detector, "last_engine", None) or status_info.get("active_engine", "opencv_structural_cv_hybrid")
 
     created_objs: List[SurfaceDefect] = []
     for pred in raw_preds:
@@ -166,7 +169,7 @@ def run_defect_detection(
             bbox_y=pred["bbox_y"],
             bbox_w=pred["bbox_w"],
             bbox_h=pred["bbox_h"],
-            source="yolo_model",
+            source=pred.get("source", "opencv_structural_cv"),
             linked_component_id=inspection.linked_component_id,
             description=pred["description"],
         )
@@ -188,7 +191,7 @@ def run_defect_detection(
 
     confs = [x.confidence for x in all_defects if x.confidence is not None]
     inspection.model_status = "ready"
-    inspection.model_engine = "yolov8_defect_detector"
+    inspection.model_engine = active_engine
     inspection.annotated_image_path = rendered
     inspection.defect_count = len(all_defects)
     inspection.avg_confidence = round(sum(confs) / len(confs), 4) if confs else None
@@ -198,8 +201,9 @@ def run_defect_detection(
         "inspection_id": inspection.id,
         "model_ready": True,
         "model_status": "ready",
+        "model_engine": active_engine,
         "detections_created": len(created_objs),
-        "message": f"YOLO inference completed: detected {len(created_objs)} surface defect(s).",
+        "message": f"Surface defect scan ({active_engine}) completed: detected {len(created_objs)} defect(s).",
         "defects": [SurfaceDefectResponse.model_validate(x).model_dump() for x in all_defects],
     }
 
@@ -372,3 +376,69 @@ def download_defect_report(
 
     DefectService.generate_defect_pdf_report(project_name, insp_dict, defects_list, out_path)
     return FileResponse(out_path, filename=out_filename, media_type="application/pdf")
+
+
+@router.delete("/inspection/{inspection_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_defect_inspection(
+    inspection_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a DefectVision inspection, its recorded surface defects, and local preview assets."""
+    inspection = db.query(DefectInspection).filter(DefectInspection.id == inspection_id).first()
+    if not inspection:
+        raise HTTPException(status_code=404, detail="Defect inspection not found")
+
+    db.query(SurfaceDefect).filter(SurfaceDefect.inspection_id == inspection.id).delete(synchronize_session=False)
+    upload_root = os.path.abspath(settings.UPLOAD_DIR)
+    for fpath in [
+        inspection.image_path,
+        inspection.annotated_image_path,
+        os.path.join(os.path.dirname(inspection.image_path or ""), f"edge_diag_{inspection.id}.jpg"),
+    ]:
+        if fpath and os.path.abspath(fpath).startswith(upload_root) and os.path.exists(fpath):
+            try:
+                os.remove(fpath)
+            except OSError:
+                pass
+
+    db.delete(inspection)
+    db.commit()
+    return None
+
+
+@router.delete("/annotation/{defect_id}")
+def delete_surface_defect(
+    defect_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Remove an individual SurfaceDefect record and re-render the annotated photo."""
+    defect = db.query(SurfaceDefect).filter(SurfaceDefect.id == defect_id).first()
+    if not defect:
+        raise HTTPException(status_code=404, detail="Surface defect record not found")
+
+    insp_id = defect.inspection_id
+    db.delete(defect)
+    db.flush()
+
+    inspection = db.query(DefectInspection).filter(DefectInspection.id == insp_id).first()
+    if inspection:
+        remaining = db.query(SurfaceDefect).filter(SurfaceDefect.inspection_id == insp_id).all()
+        confs = [d.confidence for d in remaining if d.confidence is not None]
+        inspection.defect_count = len(remaining)
+        inspection.avg_confidence = round(sum(confs) / len(confs), 4) if confs else None
+        if remaining and inspection.image_path and os.path.exists(inspection.image_path):
+            annotated_path = os.path.join(
+                os.path.dirname(inspection.image_path),
+                f"annotated_{inspection.id}_{inspection.image_filename}",
+            )
+            inspection.annotated_image_path = DefectService.render_annotated_image(
+                inspection.image_path,
+                [SurfaceDefectResponse.model_validate(x).model_dump() for x in remaining],
+                annotated_path,
+            )
+        else:
+            inspection.annotated_image_path = None
+    db.commit()
+    return {"deleted": defect_id, "inspection_id": insp_id}

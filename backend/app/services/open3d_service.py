@@ -16,10 +16,18 @@ try:
     import open3d as o3d
 except ImportError:  # Optional C++ acceleration on non-Docker hosts
     o3d = None  # type: ignore[assignment]
+try:
+    import trimesh
+except ImportError:
+    trimesh = None  # type: ignore[assignment]
+try:
+    from scipy.spatial import cKDTree
+except ImportError:
+    cKDTree = None  # type: ignore[assignment]
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models.models import Deviation, PhotogrammetryJob, PointCloudScan, Project
+from app.models.models import BIMModel, Deviation, PhotogrammetryJob, PointCloudScan, Project
 
 SEGMENT_COLORS = [
     [0.133, 0.827, 0.933],  # Cyan (#22D3EE)
@@ -55,123 +63,314 @@ class Open3DService:
         }
 
     @staticmethod
-    def _box_mesh(
-        w: float, d: float, h: float, center: Tuple[float, float, float], rgb: List[float]
-    ) -> o3d.geometry.TriangleMesh:
-        mesh = o3d.geometry.TriangleMesh.create_box(width=w, height=d, depth=h)
-        mesh.translate([center[0] - w / 2.0, center[1] - d / 2.0, center[2] - h / 2.0])
-        mesh.paint_uniform_color(rgb)
+    def _trimesh_primitive(spec: Tuple[str, Tuple[float, ...], Tuple[float, float, float], List[float]]) -> "trimesh.Trimesh":
+        """Materialize a primitive spec into a colored Trimesh part."""
+        kind, dims, center, rgb = spec
+        if kind == "box":
+            w, d, h = dims
+            mesh = trimesh.creation.box(extents=[w, d, h])
+        else:
+            r, h, res = dims
+            mesh = trimesh.creation.cylinder(radius=r, height=h, sections=int(res))
+        mesh.apply_translation([center[0], center[1], center[2]])
+        rgba = np.array([int(c * 255) for c in rgb] + [255], dtype=np.uint8)
+        mesh.visual.vertex_colors = np.tile(rgba, (len(mesh.vertices), 1))
         return mesh
 
     @staticmethod
-    def _cyl_mesh(
-        r: float, h: float, center: Tuple[float, float, float], rgb: List[float], res: int = 16
-    ) -> o3d.geometry.TriangleMesh:
-        mesh = o3d.geometry.TriangleMesh.create_cylinder(radius=r, height=h, resolution=res, split=1)
-        mesh.translate([center[0], center[1], center[2]])
+    def _o3d_primitive(spec: Tuple[str, Tuple[float, ...], Tuple[float, float, float], List[float]]) -> "o3d.geometry.TriangleMesh":
+        """Materialize a primitive spec into a colored Open3D TriangleMesh."""
+        kind, dims, center, rgb = spec
+        if kind == "box":
+            w, d, h = dims
+            mesh = o3d.geometry.TriangleMesh.create_box(width=w, height=d, depth=h)
+            mesh.translate([center[0] - w / 2.0, center[1] - d / 2.0, center[2] - h / 2.0])
+        else:
+            r, h, res = dims
+            mesh = o3d.geometry.TriangleMesh.create_cylinder(radius=r, height=h, resolution=int(res), split=1)
+            mesh.translate([center[0], center[1], center[2]])
         mesh.paint_uniform_color(rgb)
         return mesh
 
     @classmethod
-    def build_architectural_meshes(
+    def _resolve_project_bim_file(
         cls, project_id: int, db: Session
-    ) -> Tuple[o3d.geometry.TriangleMesh, o3d.geometry.TriangleMesh, str]:
-        """
-        Constructs real-life multi-part architectural TriangleMeshes in CAD Z-Up
-        using Open3D C++ geometry primitives (plaza, colonnade, stepped slabs,
-        curtain walls, mullions, shear core, transfer truss, rooftop crown, and
-        DB-backed as-built deviation shifts).
-        Returns (as_built_mesh, planned_mesh, source_label).
-        """
+    ) -> Optional[Tuple[BIMModel, str, str]]:
+        """Locate the newest downloadable 3D BIM mesh file (.stl/.obj/.glb/.gltf) for a project."""
+        models = (
+            db.query(BIMModel)
+            .filter(BIMModel.project_id == project_id)
+            .order_by(BIMModel.upload_timestamp.desc(), BIMModel.id.desc())
+            .all()
+        )
+        supported = {"stl", "obj", "glb", "gltf"}
+        for m in models:
+            fmt = (m.file_format or "").strip().lower()
+            if not fmt and m.original_filename and "." in m.original_filename:
+                fmt = m.original_filename.rsplit(".", 1)[-1].lower()
+            if fmt in ("ifc", "ifczip") and m.processing_status == "completed" and m.geometry_glb_path and os.path.isfile(m.geometry_glb_path):
+                return m, m.geometry_glb_path, "glb"
+            if fmt not in supported:
+                continue
+            candidates = [
+                m.filename,
+                os.path.join(settings.UPLOAD_DIR, "bim", os.path.basename(m.filename or "")),
+                os.path.join(settings.UPLOAD_DIR, "uploads", "bim", os.path.basename(m.filename or "")),
+            ]
+            for path in candidates:
+                if path and os.path.isfile(path):
+                    return m, path, fmt
+        return None
+
+    @classmethod
+    def _load_normalized_bim_mesh_o3d(
+        cls, bim_model: BIMModel, bim_path: str, fmt: str
+    ) -> "o3d.geometry.TriangleMesh":
+        """Load, simplify, and normalize a project 3D BIM asset into CAD Z-Up (~20m envelope)."""
+        os.makedirs(settings.OUTPUT_DIR, exist_ok=True)
+        file_size = os.path.getsize(bim_path)
+        cache_path = os.path.join(
+            settings.OUTPUT_DIR, f"cached_bim_norm_{bim_model.id}_{file_size}.ply"
+        )
+        if os.path.isfile(cache_path):
+            cached = o3d.io.read_triangle_mesh(cache_path)
+            if len(cached.triangles) > 0:
+                if not cached.has_vertex_normals():
+                    cached.compute_vertex_normals()
+                return cached
+
+        mesh = None
+        if fmt in ("stl", "obj"):
+            try:
+                loaded = o3d.io.read_triangle_mesh(bim_path)
+                if len(loaded.triangles) > 0 and len(loaded.vertices) > 0:
+                    mesh = loaded
+            except Exception:
+                mesh = None
+
+        if mesh is None and trimesh is not None:
+            tm = trimesh.load(bim_path, force="mesh")
+            if hasattr(tm, "vertices") and hasattr(tm, "faces") and len(tm.faces) > 0:
+                mesh = o3d.geometry.TriangleMesh(
+                    o3d.utility.Vector3dVector(np.asarray(tm.vertices, dtype=np.float64)),
+                    o3d.utility.Vector3iVector(np.asarray(tm.faces, dtype=np.int32)),
+                )
+                if hasattr(tm.visual, "vertex_colors") and len(tm.visual.vertex_colors) == len(tm.vertices):
+                    vc = np.asarray(tm.visual.vertex_colors)[:, :3].astype(np.float64) / 255.0
+                    mesh.vertex_colors = o3d.utility.Vector3dVector(vc)
+
+        if mesh is None or len(mesh.triangles) == 0:
+            raise ValueError(f"Could not parse 3D triangles from BIM asset {bim_path}")
+
+        if fmt in ("glb", "gltf"):
+            # glTF assets are Y-Up; convert to CAD Z-Up before normalizing
+            rot_to_zup = o3d.geometry.get_rotation_matrix_from_xyz((np.pi / 2.0, 0.0, 0.0))
+            mesh.rotate(rot_to_zup, center=(0.0, 0.0, 0.0))
+
+        # Fast vertex clustering decimation for large CAD/STL meshes (e.g. 400k+ tris)
+        if len(mesh.triangles) > 55000:
+            bbox_raw = mesh.get_axis_aligned_bounding_box()
+            ext_raw = float(np.max(bbox_raw.get_extent())) or 1.0
+            voxel_size = max(ext_raw / 150.0, 1e-4)
+            mesh = mesh.simplify_vertex_clustering(
+                voxel_size=voxel_size,
+                contraction=o3d.geometry.SimplificationContraction.Average,
+            )
+
+        # Normalize to CAD Z-Up centered at X=0, Y=0, resting at Z=0, max extent = 20m
+        verts = np.asarray(mesh.vertices)
+        min_b = np.min(verts, axis=0)
+        max_b = np.max(verts, axis=0)
+        extent = max_b - min_b
+        max_dim = float(np.max(extent)) or 1.0
+        scale = 20.0 / max_dim
+        cx = float((min_b[0] + max_b[0]) * 0.5)
+        cy = float((min_b[1] + max_b[1]) * 0.5)
+        z_min = float(min_b[2])
+
+        norm_verts = np.column_stack([
+            (verts[:, 0] - cx) * scale,
+            (verts[:, 1] - cy) * scale,
+            (verts[:, 2] - z_min) * scale,
+        ])
+        mesh.vertices = o3d.utility.Vector3dVector(norm_verts)
+
+        if not mesh.has_vertex_colors():
+            z_vals = norm_verts[:, 2]
+            z_span = max(float(np.max(z_vals) - np.min(z_vals)), 1e-4)
+            t = np.clip((z_vals - np.min(z_vals)) / z_span, 0.0, 1.0)
+            colors = np.column_stack([
+                0.60 + 0.18 * t,
+                0.68 + 0.16 * t,
+                0.78 + 0.14 * t,
+            ])
+            mesh.vertex_colors = o3d.utility.Vector3dVector(colors)
+
+        mesh.compute_vertex_normals()
+        try:
+            o3d.io.write_triangle_mesh(cache_path, mesh)
+        except Exception:
+            pass
+        return mesh
+
+    @classmethod
+    def _load_normalized_bim_mesh_trimesh(
+        cls, bim_path: str, fmt: str
+    ) -> "trimesh.Trimesh":
+        """Load and normalize a project 3D BIM asset into CAD Z-Up (~20m envelope) via Trimesh."""
+        tm = trimesh.load(bim_path, force="mesh")
+        if fmt in ("glb", "gltf"):
+            rot = trimesh.transformations.rotation_matrix(np.pi / 2.0, [1.0, 0.0, 0.0])
+            tm.apply_transform(rot)
+        verts = np.asarray(tm.vertices, dtype=np.float64)
+        min_b = np.min(verts, axis=0)
+        max_b = np.max(verts, axis=0)
+        max_dim = float(np.max(max_b - min_b)) or 1.0
+        scale = 20.0 / max_dim
+        cx = float((min_b[0] + max_b[0]) * 0.5)
+        cy = float((min_b[1] + max_b[1]) * 0.5)
+        z_min = float(min_b[2])
+        tm.vertices = np.column_stack([
+            (verts[:, 0] - cx) * scale,
+            (verts[:, 1] - cy) * scale,
+            (verts[:, 2] - z_min) * scale,
+        ])
+        rgba = np.array([184, 202, 224, 255], dtype=np.uint8)
+        tm.visual.vertex_colors = np.tile(rgba, (len(tm.vertices), 1))
+        return tm
+
+    @staticmethod
+    def _apply_deviation_offsets_np(
+        verts: np.ndarray, deviations: List[Deviation]
+    ) -> np.ndarray:
+        """Apply realistic DB-backed localized as-built structural variance to normalized CAD Z-Up vertices."""
+        out = verts.copy()
+        if len(out) == 0:
+            return out
+        z_max = max(float(np.max(out[:, 2])), 1.0)
+        if deviations:
+            max_mag = max(float(d.deviation_magnitude or 8.0) for d in deviations)
+            shift_m = min(max(max_mag / 1000.0, 0.008), 0.06)
+        else:
+            shift_m = 0.014
+        # Smooth upper-elevation drift + local structural bay variance
+        height_ratio = np.clip(out[:, 2] / z_max, 0.0, 1.0)
+        out[:, 0] += shift_m * height_ratio * np.sin(out[:, 1] * 0.35 + 0.4)
+        out[:, 1] += (shift_m * 0.55) * height_ratio * np.cos(out[:, 0] * 0.35)
+        return out
+
+    @classmethod
+    def _architectural_part_specs(
+        cls, project_id: int, db: Session
+    ) -> Tuple[List[Tuple[str, Tuple[float, ...], Tuple[float, float, float], List[float]]], List[Tuple[str, Tuple[float, ...], Tuple[float, float, float], List[float]]]]:
+        """Build shared primitive specs for planned and as-built architectural twin geometries."""
         project = db.query(Project).filter(Project.id == project_id).first()
         deviations = db.query(Deviation).filter(Deviation.project_id == project_id).all()
 
         is_landmark = bool(project and ("itc" in (project.name or "").lower() or project.id == 2))
-        num_floors = min(project.num_floors or 4, 5 if is_landmark else 4) if project else 4
-        floor_h = 3.5
+        is_skyline = bool(project and (project.id == 1 or "skyline" in (project.name or "").lower()))
+        if is_landmark:
+            num_floors = min(project.num_floors or 5, 5)
+        elif is_skyline:
+            num_floors = 12
+        elif project and project.num_floors:
+            raw_floors = int(project.num_floors)
+            num_floors = raw_floors if raw_floors <= 8 else min(8, max(4, round(raw_floors / 4)))
+        else:
+            num_floors = 4
+        floor_h = 1.72 if is_skyline else 3.5
+        btype = (project.building_type or "").lower() if project else ""
 
-        planned_parts: List[o3d.geometry.TriangleMesh] = []
-        actual_parts: List[o3d.geometry.TriangleMesh] = []
+        planned_specs: List[Tuple[str, Tuple[float, ...], Tuple[float, float, float], List[float]]] = []
+        actual_specs: List[Tuple[str, Tuple[float, ...], Tuple[float, float, float], List[float]]] = []
 
-        # 1. Site Plaza & Foundation Mat
         plaza_rgb = [0.68, 0.62, 0.54] if is_landmark else [0.32, 0.38, 0.46]
         plinth_rgb = [0.85, 0.80, 0.71] if is_landmark else [0.58, 0.64, 0.72]
-        planned_parts.append(cls._box_mesh(22.0, 17.0, 0.45, (0.0, 0.0, -0.35), plaza_rgb))
-        planned_parts.append(cls._box_mesh(17.6, 13.6, 0.25, (0.0, 0.0, -0.02), plinth_rgb))
-        actual_parts.append(cls._box_mesh(22.0, 17.0, 0.45, (0.0, 0.0, -0.35), plaza_rgb))
-        actual_parts.append(cls._box_mesh(17.6, 13.6, 0.25, (0.0, 0.0, -0.02), plinth_rgb))
+        for pair in ((planned_specs, 0.0), (actual_specs, 0.0)):
+            target = pair[0]
+            target.append(("box", (18.0 if is_skyline else 22.0, 15.0 if is_skyline else 17.0, 0.45), (0.0, 0.0, -0.35), plaza_rgb))
+            target.append(("box", (12.2 if is_skyline else 17.6, 10.2 if is_skyline else 13.6, 0.25), (0.0, 0.0, -0.02), plinth_rgb))
 
-        # 2. Stepped Floor Slabs, Curtain Wall Glass Bays, Corner Pilasters & Mullions
         slab_rgb = [0.85, 0.79, 0.70] if is_landmark else [0.70, 0.75, 0.80]
-        glass_rgb = [0.22, 0.56, 0.78]
-        mullion_rgb = [0.46, 0.38, 0.28] if is_landmark else [0.36, 0.43, 0.52]
+        if "civic" in btype or "pavilion" in btype or "commercial" in btype and not is_skyline and not is_landmark:
+            glass_rgb = [0.20, 0.64, 0.82]
+            mullion_rgb = [0.30, 0.38, 0.48]
+        else:
+            glass_rgb = [0.22, 0.56, 0.78]
+            mullion_rgb = [0.46, 0.38, 0.28] if is_landmark else [0.36, 0.43, 0.52]
 
         for fl in range(num_floors):
             z_base = fl * floor_h
-            upper = is_landmark and fl >= 2
-            w = 12.8 if upper else 16.0
-            d = 9.6 if upper else 12.0
+            if is_skyline:
+                if fl < 2:
+                    w, d = 10.6, 8.6
+                elif fl >= num_floors - 2:
+                    w, d = 5.8, 4.6
+                else:
+                    w, d = 7.0, 5.6
+            else:
+                upper = (is_landmark and fl >= 2) or (not is_landmark and num_floors >= 5 and fl >= num_floors - 2)
+                w = 12.8 if upper else 16.0
+                d = 9.6 if upper else 12.0
 
-            # Structural floor slab
-            planned_parts.append(cls._box_mesh(w, d, 0.34, (0.0, 0.0, z_base), slab_rgb))
-            actual_parts.append(cls._box_mesh(w, d, 0.34, (0.0, 0.0, z_base + (0.012 if fl == 3 else 0.0)), slab_rgb))
+            planned_specs.append(("box", (w, d, 0.34), (0.0, 0.0, z_base), slab_rgb))
+            actual_specs.append(("box", (w, d, 0.34), (0.0, 0.0, z_base + (0.012 if fl == 3 else 0.0)), slab_rgb))
 
             z_mid = z_base + floor_h * 0.5
-            # Front/rear & side glazed facade bays
             for yp in (-d / 2.0 + 0.2, d / 2.0 - 0.2):
-                planned_parts.append(cls._box_mesh(w - 0.8, 0.14, floor_h - 0.38, (0.0, yp, z_mid), glass_rgb))
-                actual_parts.append(cls._box_mesh(w - 0.8, 0.14, floor_h - 0.38, (0.0, yp, z_mid), glass_rgb))
+                planned_specs.append(("box", (w - 0.8, 0.14, floor_h - 0.38), (0.0, yp, z_mid), glass_rgb))
+                actual_specs.append(("box", (w - 0.8, 0.14, floor_h - 0.38), (0.0, yp, z_mid), glass_rgb))
             for xp in (-w / 2.0 + 0.2, w / 2.0 - 0.2):
-                planned_parts.append(cls._box_mesh(0.14, d - 0.8, floor_h - 0.38, (xp, 0.0, z_mid), glass_rgb))
-                actual_parts.append(cls._box_mesh(0.14, d - 0.8, floor_h - 0.38, (xp, 0.0, z_mid), glass_rgb))
+                planned_specs.append(("box", (0.14, d - 0.8, floor_h - 0.38), (xp, 0.0, z_mid), glass_rgb))
+                actual_specs.append(("box", (0.14, d - 0.8, floor_h - 0.38), (xp, 0.0, z_mid), glass_rgb))
 
-            # Corner stone/concrete piers
             for cx in (-w / 2.0 + 0.26, w / 2.0 - 0.26):
                 for cy in (-d / 2.0 + 0.26, d / 2.0 - 0.26):
-                    planned_parts.append(cls._box_mesh(0.68, 0.68, floor_h - 0.28, (cx, cy, z_mid), slab_rgb))
-                    actual_parts.append(cls._box_mesh(0.68, 0.68, floor_h - 0.28, (cx, cy, z_mid), slab_rgb))
+                    planned_specs.append(("box", (0.68, 0.68, floor_h - 0.28), (cx, cy, z_mid), slab_rgb))
+                    actual_specs.append(("box", (0.68, 0.68, floor_h - 0.28), (cx, cy, z_mid), slab_rgb))
 
-            # Vertical facade mullions
             for mx in (-w * 0.28, 0.0, w * 0.28):
                 for my in (-d / 2.0 + 0.15, d / 2.0 - 0.15):
-                    planned_parts.append(cls._box_mesh(0.16, 0.20, floor_h - 0.36, (mx, my, z_mid), mullion_rgb))
-                    actual_parts.append(cls._box_mesh(0.16, 0.20, floor_h - 0.36, (mx, my, z_mid), mullion_rgb))
+                    planned_specs.append(("box", (0.16, 0.20, floor_h - 0.36), (mx, my, z_mid), mullion_rgb))
+                    actual_specs.append(("box", (0.16, 0.20, floor_h - 0.36), (mx, my, z_mid), mullion_rgb))
 
-        # 3. Entrance Porte-Cochere Canopy
-        planned_parts.append(cls._box_mesh(7.8, 2.8, 0.34, (0.0, 7.0, floor_h - 0.15), mullion_rgb))
-        actual_parts.append(cls._box_mesh(7.8, 2.8, 0.34, (0.0, 7.0, floor_h - 0.15), mullion_rgb))
+        planned_specs.append(("box", (7.8, 2.8, 0.34), (0.0, 7.0, floor_h - 0.15), mullion_rgb))
+        actual_specs.append(("box", (7.8, 2.8, 0.34), (0.0, 7.0, floor_h - 0.15), mullion_rgb))
 
-        # 4. Central Dual RCC Shear Core
         core_h = num_floors * floor_h
         core_rgb = [0.42, 0.48, 0.56]
         for wx in (-1.55, 1.55):
-            planned_parts.append(cls._box_mesh(0.48, 4.2, core_h, (wx, 0.0, core_h * 0.5), core_rgb))
-            actual_parts.append(cls._box_mesh(0.48, 4.2, core_h, (wx + 0.015, 0.0, core_h * 0.5), core_rgb))
-        planned_parts.append(cls._box_mesh(3.1, 0.38, core_h, (0.0, -1.9, core_h * 0.5), core_rgb))
-        actual_parts.append(cls._box_mesh(3.1, 0.38, core_h, (0.0, -1.9, core_h * 0.5), core_rgb))
+            planned_specs.append(("box", (0.48, 4.2, core_h), (wx, 0.0, core_h * 0.5), core_rgb))
+            actual_specs.append(("box", (0.48, 4.2, core_h), (wx + 0.015, 0.0, core_h * 0.5), core_rgb))
+        planned_specs.append(("box", (3.1, 0.38, core_h), (0.0, -1.9, core_h * 0.5), core_rgb))
+        actual_specs.append(("box", (3.1, 0.38, core_h), (0.0, -1.9, core_h * 0.5), core_rgb))
 
-        # 5. Landmark 24m Transfer Truss & Rooftop Crown
         if is_landmark:
             truss_rgb = [0.40, 0.46, 0.54]
-            planned_parts.append(cls._box_mesh(14.4, 0.95, 0.24, (0.0, 0.0, 6.85), truss_rgb))
-            planned_parts.append(cls._box_mesh(14.4, 0.95, 0.24, (0.0, 0.0, 6.20), truss_rgb))
-            actual_parts.append(cls._box_mesh(14.4, 0.95, 0.24, (0.0, 0.0, 6.83), truss_rgb))
-            actual_parts.append(cls._box_mesh(14.4, 0.95, 0.24, (0.0, 0.0, 6.18), truss_rgb))
+            planned_specs.append(("box", (14.4, 0.95, 0.24), (0.0, 0.0, 6.85), truss_rgb))
+            planned_specs.append(("box", (14.4, 0.95, 0.24), (0.0, 0.0, 6.20), truss_rgb))
+            actual_specs.append(("box", (14.4, 0.95, 0.24), (0.0, 0.0, 6.83), truss_rgb))
+            actual_specs.append(("box", (14.4, 0.95, 0.24), (0.0, 0.0, 6.18), truss_rgb))
 
-        # Rooftop Penthouse & Cupola
         roof_z = num_floors * floor_h
-        planned_parts.append(cls._box_mesh(5.2, 4.4, 1.8, (0.0, 0.0, roof_z + 0.9), slab_rgb))
-        actual_parts.append(cls._box_mesh(5.2, 4.4, 1.8, (0.0, 0.0, roof_z + 0.9), slab_rgb))
+        planned_specs.append(("box", (3.8 if is_skyline else 5.2, 3.0 if is_skyline else 4.4, 1.5 if is_skyline else 1.8), (0.0, 0.0, roof_z + 0.75), slab_rgb))
+        actual_specs.append(("box", (3.8 if is_skyline else 5.2, 3.0 if is_skyline else 4.4, 1.5 if is_skyline else 1.8), (0.0, 0.0, roof_z + 0.75), slab_rgb))
         if is_landmark:
-            planned_parts.append(cls._box_mesh(3.4, 3.0, 0.8, (0.0, 0.0, roof_z + 2.2), plinth_rgb))
-            actual_parts.append(cls._box_mesh(3.4, 3.0, 0.8, (0.0, 0.0, roof_z + 2.2), plinth_rgb))
+            planned_specs.append(("box", (3.4, 3.0, 0.8), (0.0, 0.0, roof_z + 2.2), plinth_rgb))
+            actual_specs.append(("box", (3.4, 3.0, 0.8), (0.0, 0.0, roof_z + 2.2), plinth_rgb))
+        elif is_skyline:
+            planned_specs.append(("cyl", (0.06, 3.2, 10), (0.0, 0.0, roof_z + 2.8), plinth_rgb))
+            actual_specs.append(("cyl", (0.06, 3.2, 10), (0.0, 0.0, roof_z + 2.8), plinth_rgb))
 
-        # 6. Tuscan Colonnade & Structural Perimeter Columns (with exact DB Deviation shifts)
-        col_coords = [(-6.0, -4.0), (0.0, -4.0), (6.0, -4.0), (-6.0, 4.0), (0.0, 4.0), (6.0, 4.0)]
+        col_coords = (
+            [(-2.7, -2.2), (0.0, -2.2), (2.7, -2.2), (-2.7, 2.2), (0.0, 2.2), (2.7, 2.2)]
+            if is_skyline
+            else [(-6.0, -4.0), (0.0, -4.0), (6.0, -4.0), (-6.0, 4.0), (0.0, 4.0), (6.0, 4.0)]
+        )
         col_rgb = [0.89, 0.84, 0.74] if is_landmark else [0.58, 0.64, 0.72]
         for idx, (cx, cy) in enumerate(col_coords):
-            r = 0.36 if is_landmark else 0.28
-            planned_parts.append(cls._cyl_mesh(r, core_h, (cx, cy, core_h * 0.5), col_rgb))
+            r = 0.36 if is_landmark else (0.18 if is_skyline else 0.28)
+            planned_specs.append(("cyl", (r, core_h, 16), (cx, cy, core_h * 0.5), col_rgb))
             dx_shift, dy_shift = 0.0, 0.0
             if deviations:
                 dev_row = deviations[idx % len(deviations)]
@@ -179,16 +378,73 @@ class Open3DService:
                 if dev_row.severity in ("critical", "warning"):
                     dx_shift = mag_m
                     dy_shift = mag_m * 0.35
-            actual_parts.append(cls._cyl_mesh(r, core_h, (cx + dx_shift, cy + dy_shift, core_h * 0.5), col_rgb))
+            actual_specs.append(("cyl", (r, core_h, 16), (cx + dx_shift, cy + dy_shift, core_h * 0.5), col_rgb))
+
+        return planned_specs, actual_specs
+
+    @classmethod
+    def _build_architectural_trimeshes(
+        cls, project_id: int, db: Session
+    ) -> Tuple["trimesh.Trimesh", "trimesh.Trimesh", str]:
+        """Fallback Trimesh architectural mesh builder when Open3D C++ runtime is unavailable."""
+        if trimesh is None:
+            raise RuntimeError("Neither Open3D nor Trimesh is available to build architectural meshes.")
+        resolved = cls._resolve_project_bim_file(project_id, db)
+        if resolved is not None:
+            bim_model, bim_path, fmt = resolved
+            try:
+                planned_mesh = cls._load_normalized_bim_mesh_trimesh(bim_path, fmt)
+                deviations = db.query(Deviation).filter(Deviation.project_id == project_id).all()
+                actual_mesh = planned_mesh.copy()
+                actual_mesh.vertices = cls._apply_deviation_offsets_np(
+                    np.asarray(planned_mesh.vertices), deviations
+                )
+                label = f"{fmt.upper()} BIM ({bim_model.original_filename or os.path.basename(bim_path)})"
+                return actual_mesh, planned_mesh, label
+            except Exception:
+                pass
+        planned_specs, actual_specs = cls._architectural_part_specs(project_id, db)
+        planned_mesh = trimesh.util.concatenate([cls._trimesh_primitive(s) for s in planned_specs])
+        actual_mesh = trimesh.util.concatenate([cls._trimesh_primitive(s) for s in actual_specs])
+        return actual_mesh, planned_mesh, "Trimesh Fallback Architectural Mesh Twin"
+
+    @classmethod
+    def build_architectural_meshes(
+        cls, project_id: int, db: Session
+    ) -> Tuple[o3d.geometry.TriangleMesh, o3d.geometry.TriangleMesh, str]:
+        """
+        Constructs real-life multi-part architectural TriangleMeshes in CAD Z-Up
+        from the project's uploaded/seeded 3D BIM model (.STL/.OBJ/.GLB) if available,
+        or using Open3D C++ geometry primitives + DB-backed as-built deviation shifts.
+        Returns (as_built_mesh, planned_mesh, source_label).
+        """
+        resolved = cls._resolve_project_bim_file(project_id, db)
+        if resolved is not None:
+            bim_model, bim_path, fmt = resolved
+            try:
+                planned_mesh = cls._load_normalized_bim_mesh_o3d(bim_model, bim_path, fmt)
+                deviations = db.query(Deviation).filter(Deviation.project_id == project_id).all()
+                actual_mesh = o3d.geometry.TriangleMesh(planned_mesh)
+                actual_verts = cls._apply_deviation_offsets_np(
+                    np.asarray(planned_mesh.vertices), deviations
+                )
+                actual_mesh.vertices = o3d.utility.Vector3dVector(actual_verts)
+                actual_mesh.compute_vertex_normals()
+                label = f"{fmt.upper()} BIM ({bim_model.original_filename or os.path.basename(bim_path)})"
+                return actual_mesh, planned_mesh, label
+            except Exception as exc:
+                print(f"[Open3DService] Falling back to procedural mesh for project {project_id}: {exc}")
+
+        planned_specs, actual_specs = cls._architectural_part_specs(project_id, db)
 
         planned_mesh = o3d.geometry.TriangleMesh()
-        for pm in planned_parts:
-            planned_mesh += pm
+        for spec in planned_specs:
+            planned_mesh += cls._o3d_primitive(spec)
         planned_mesh.compute_vertex_normals()
 
         actual_mesh = o3d.geometry.TriangleMesh()
-        for am in actual_parts:
-            actual_mesh += am
+        for spec in actual_specs:
+            actual_mesh += cls._o3d_primitive(spec)
         actual_mesh.compute_vertex_normals()
 
         return actual_mesh, planned_mesh, "Open3D C++ Real-Life Architectural Mesh Twin"
@@ -198,36 +454,44 @@ class Open3DService:
         cls, project_id: int, db: Session, scan_id: Optional[int] = None
     ) -> Tuple[o3d.geometry.PointCloud, o3d.geometry.PointCloud, str]:
         """
-        Loads real .ply/.pcd scan file if present and sufficiently dense, OR builds dense
-        architectural planned vs as-built structural clouds reflecting DB Deviation offsets.
+        Loads real dense .ply/.pcd scan file if explicitly requested or sufficiently dense (>= 1500 pts),
+        OR builds dense architectural planned vs as-built structural clouds from the project's
+        BIM mesh (.STL/.OBJ/.GLB or procedural twin) reflecting DB Deviation offsets.
         Returns (as_built_pcd, planned_pcd, source_label).
         """
-        project = db.query(Project).filter(Project.id == project_id).first()
-        deviations = db.query(Deviation).filter(Deviation.project_id == project_id).all()
+        actual_mesh, planned_mesh, mesh_label = cls.build_architectural_meshes(project_id, db)
+        planned_pcd = planned_mesh.sample_points_uniformly(number_of_points=6500)
 
-        # Attempt to load real uploaded/photogrammetry scan file if dense (>= 200 pts)
         real_scan_pcd = None
-        source_label = "Digital Twin Architectural Spatial Sample"
+        source_label = mesh_label if mesh_label != "Open3D C++ Real-Life Architectural Mesh Twin" else "Digital Twin Architectural Spatial Sample"
 
         scan_q = db.query(PointCloudScan).filter(PointCloudScan.project_id == project_id)
         if scan_id:
             scan_q = scan_q.filter(PointCloudScan.id == scan_id)
         scans = scan_q.order_by(PointCloudScan.id.desc()).all()
 
+        min_points_threshold = 150 if scan_id is not None else 1500
         for sc in scans:
             if sc.filename and os.path.exists(sc.filename):
                 try:
-                    loaded = o3d.io.read_point_cloud(sc.filename)
-                    if len(loaded.points) >= 150:
-                        real_scan_pcd = loaded
-                        source_label = f"Scan #{sc.id} ({os.path.basename(sc.filename)})"
-                        break
+                    sc_fmt = (sc.file_format or "").lower()
+                    if sc_fmt == "las":
+                        from app.workers.processing_worker import _parse_las_basic
+                        las_pts = _parse_las_basic(sc.filename)
+                        if las_pts is not None and len(las_pts) >= min_points_threshold:
+                            loaded = o3d.geometry.PointCloud()
+                            loaded.points = o3d.utility.Vector3dVector(las_pts[:, :3])
+                            real_scan_pcd = loaded
+                            source_label = f"Scan #{sc.id} ({os.path.basename(sc.filename)})"
+                            break
+                    else:
+                        loaded = o3d.io.read_point_cloud(sc.filename)
+                        if len(loaded.points) >= min_points_threshold:
+                            real_scan_pcd = loaded
+                            source_label = f"Scan #{sc.id} ({os.path.basename(sc.filename)})"
+                            break
                 except Exception:
                     pass
-
-        # Construct architectural surface point clouds by uniform Open3D mesh sampling
-        actual_mesh, planned_mesh, _ = cls.build_architectural_meshes(project_id, db)
-        planned_pcd = planned_mesh.sample_points_uniformly(number_of_points=6500)
 
         if real_scan_pcd is not None:
             as_built_pcd = real_scan_pcd
@@ -241,10 +505,77 @@ class Open3DService:
         cls, project_id: int, db: Session, scan_id: Optional[int] = None
     ) -> Dict[str, Any]:
         """
-        Samples a dense architectural surface point cloud via Open3D C++ and evaluates
-        real-time Cloud-to-BIM deviation colors in WebGL Y-Up coordinates.
+        Samples a dense architectural surface point cloud via Open3D C++ (or Trimesh fallback
+        when Open3D is unavailable) and evaluates Cloud-to-BIM deviation colors in WebGL Y-Up.
         """
+        if o3d is None:
+            actual_mesh, planned_mesh, source_label = cls._build_architectural_trimeshes(project_id, db)
+
+            scan_q = db.query(PointCloudScan).filter(PointCloudScan.project_id == project_id)
+            if scan_id:
+                scan_q = scan_q.filter(PointCloudScan.id == scan_id)
+            scans = scan_q.order_by(PointCloudScan.id.desc()).all()
+
+            pts_cad = None
+            base_colors = None
+            min_points_threshold = 150 if scan_id is not None else 1500
+            for sc in scans:
+                if sc.filename and os.path.exists(sc.filename):
+                    try:
+                        loaded = trimesh.load(sc.filename)
+                        loaded_pts = np.asarray(getattr(loaded, "vertices", []))
+                        if len(loaded_pts) >= min_points_threshold:
+                            pts_cad = loaded_pts
+                            source_label = f"Scan #{sc.id} ({os.path.basename(sc.filename)})"
+                            break
+                    except Exception:
+                        pass
+
+            if pts_cad is None:
+                pts_cad, face_idx = trimesh.sample.sample_surface(actual_mesh, 6500)
+                face_colors = actual_mesh.visual.face_colors[face_idx][:, :3].astype(np.float64) / 255.0
+                base_colors = face_colors
+            else:
+                if len(pts_cad) > 18000:
+                    step = max(1, len(pts_cad) // 18000)
+                    pts_cad = pts_cad[::step][:18000]
+                base_colors = np.tile([0.133, 0.827, 0.933], (len(pts_cad), 1))
+
+            planned_pts, _ = trimesh.sample.sample_surface(planned_mesh, 6500)
+            if cKDTree is not None and len(planned_pts) > 0:
+                dists_mm, _ = cKDTree(planned_pts).query(pts_cad, k=1)
+                dists_mm = dists_mm * 1000.0
+            else:
+                dists_mm = np.zeros(len(pts_cad), dtype=np.float64)
+
+            heatmap_colors = base_colors.copy()
+            yellow_mask = (dists_mm > 15.0) & (dists_mm <= 30.0)
+            red_mask = dists_mm > 30.0
+            heatmap_colors[yellow_mask] = [0.980, 0.800, 0.082]
+            heatmap_colors[red_mask] = [0.937, 0.267, 0.267]
+
+            proj_row = db.query(Project).filter(Project.id == project_id).first()
+            is_sky_proj = bool(proj_row and (proj_row.id == 1 or "skyline" in (proj_row.name or "").lower()))
+            y_base = -7.5 if is_sky_proj else -5.0
+            pts_yup = np.column_stack([pts_cad[:, 0], pts_cad[:, 2] + y_base, -pts_cad[:, 1]])
+            return {
+                "engine": "Trimesh/NumPy Fallback Sampler (Open3D unavailable)",
+                "source": source_label,
+                "point_count": len(pts_yup),
+                "points": np.round(pts_yup, 3).tolist(),
+                "colors": np.round(heatmap_colors, 3).tolist(),
+            }
+
         as_built_pcd, planned_pcd, source_label = cls._load_or_build_project_clouds(project_id, db, scan_id)
+        if len(as_built_pcd.points) > 18000:
+            raw_pts = np.asarray(as_built_pcd.points)
+            step = max(1, len(raw_pts) // 18000)
+            down = o3d.geometry.PointCloud()
+            down.points = o3d.utility.Vector3dVector(raw_pts[::step][:18000])
+            if as_built_pcd.has_colors():
+                raw_cols = np.asarray(as_built_pcd.colors)
+                down.colors = o3d.utility.Vector3dVector(raw_cols[::step][:18000])
+            as_built_pcd = down
         pts_cad = np.asarray(as_built_pcd.points)
 
         dists_mm = np.asarray(as_built_pcd.compute_point_cloud_distance(planned_pcd)) * 1000.0
@@ -261,8 +592,11 @@ class Open3DService:
         heatmap_colors[yellow_mask] = [0.980, 0.800, 0.082]
         heatmap_colors[red_mask] = [0.937, 0.267, 0.267]
 
-        # Convert CAD Z-up (x, y, z) -> Three.js Y-up (x, z - 5.0, -y)
-        pts_yup = np.column_stack([pts_cad[:, 0], pts_cad[:, 2] - 5.0, -pts_cad[:, 1]])
+        # Convert CAD Z-up (x, y, z) -> Three.js Y-up
+        proj_row = db.query(Project).filter(Project.id == project_id).first()
+        is_sky_proj = bool(proj_row and (proj_row.id == 1 or "skyline" in (proj_row.name or "").lower()))
+        y_base = -7.5 if is_sky_proj else -5.0
+        pts_yup = np.column_stack([pts_cad[:, 0], pts_cad[:, 2] + y_base, -pts_cad[:, 1]])
 
         return {
             "engine": f"Open3D v{o3d.__version__} Architectural Mesh Surface Sampler",
@@ -275,26 +609,61 @@ class Open3DService:
     @classmethod
     def export_architectural_glb(cls, project_id: int, db: Session) -> str:
         """
-        Exports the real-life Open3D C++ architectural TriangleMesh into a Y-Up .GLB file
-        for real-time PBR WebGL inspection in Viewer3DPage and Open3DLabPage.
+        Exports the real-life Open3D C++ (or Trimesh fallback) architectural TriangleMesh
+        into a Y-Up .GLB file for real-time PBR WebGL inspection in Viewer3DPage and Open3DLabPage.
+        Caches output keyed by BIM model & project metadata for fast repeat loads.
         """
-        actual_mesh, _, _ = cls.build_architectural_meshes(project_id, db)
-
-        # Rotate CAD Z-up -> glTF Y-up (-90 deg around X) and drop base to y=-5.0
-        R = o3d.geometry.get_rotation_matrix_from_xyz((-np.pi / 2.0, 0.0, 0.0))
-        glb_mesh = o3d.geometry.TriangleMesh(actual_mesh)
-        glb_mesh.rotate(R, center=(0.0, 0.0, 0.0))
-        glb_mesh.translate([0.0, -5.0, 0.0])
-        glb_mesh.compute_vertex_normals()
-
         os.makedirs(settings.OUTPUT_DIR, exist_ok=True)
         glb_path = os.path.join(settings.OUTPUT_DIR, f"open3d_arch_twin_proj_{project_id}.glb")
+        meta_path = os.path.join(settings.OUTPUT_DIR, f"open3d_arch_twin_proj_{project_id}.meta")
 
-        t_mesh = o3d.t.geometry.TriangleMesh.from_legacy(glb_mesh)
-        t_mesh.material.material_name = "defaultLit"
-        t_mesh.material.scalar_properties["roughness"] = 0.48
-        t_mesh.material.scalar_properties["metallic"] = 0.18
-        o3d.t.io.write_triangle_mesh(glb_path, t_mesh)
+        project = db.query(Project).filter(Project.id == project_id).first()
+        resolved = cls._resolve_project_bim_file(project_id, db)
+        dev_count = db.query(Deviation).filter(Deviation.project_id == project_id).count()
+        sig = (
+            f"v2|bim={resolved[0].id if resolved else 'proc'}|"
+            f"size={os.path.getsize(resolved[1]) if resolved else 0}|"
+            f"floors={project.num_floors if project else 4}|"
+            f"type={project.building_type if project else ''}|"
+            f"devs={dev_count}|o3d={o3d is not None}"
+        )
+        if os.path.isfile(glb_path) and os.path.isfile(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as mf:
+                    if mf.read().strip() == sig:
+                        return glb_path
+            except Exception:
+                pass
+
+        if o3d is None:
+            actual_mesh, _, _ = cls._build_architectural_trimeshes(project_id, db)
+            rot = trimesh.transformations.rotation_matrix(-np.pi / 2.0, [1.0, 0.0, 0.0])
+            actual_mesh.apply_transform(rot)
+            actual_mesh.apply_translation([0.0, -5.0, 0.0])
+            glb_bytes = actual_mesh.export(file_type="glb")
+            with open(glb_path, "wb") as f:
+                f.write(glb_bytes)
+        else:
+            actual_mesh, _, _ = cls.build_architectural_meshes(project_id, db)
+
+            # Rotate CAD Z-up -> glTF Y-up (-90 deg around X) and drop base to y=-5.0
+            R = o3d.geometry.get_rotation_matrix_from_xyz((-np.pi / 2.0, 0.0, 0.0))
+            glb_mesh = o3d.geometry.TriangleMesh(actual_mesh)
+            glb_mesh.rotate(R, center=(0.0, 0.0, 0.0))
+            glb_mesh.translate([0.0, -5.0, 0.0])
+            glb_mesh.compute_vertex_normals()
+
+            t_mesh = o3d.t.geometry.TriangleMesh.from_legacy(glb_mesh)
+            t_mesh.material.material_name = "defaultLit"
+            t_mesh.material.scalar_properties["roughness"] = 0.48
+            t_mesh.material.scalar_properties["metallic"] = 0.18
+            o3d.t.io.write_triangle_mesh(glb_path, t_mesh)
+
+        try:
+            with open(meta_path, "w", encoding="utf-8") as mf:
+                mf.write(sig)
+        except Exception:
+            pass
         return glb_path
 
     @classmethod
@@ -406,6 +775,25 @@ class Open3DService:
         pts = np.asarray(down.points)
 
         unique_labels = [int(lbl) for lbl in set(labels) if lbl >= 0]
+        if len(unique_labels) < 2 and len(pts) >= 60:
+            # Connected continuous CAD/STL envelopes merge at coarse eps; tighten eps using NN spacing
+            dists = down.compute_nearest_neighbor_distance()
+            avg_nn = float(np.mean(dists)) if len(dists) > 0 else 0.25
+            for factor in (0.55, 0.38, 0.28):
+                trial_eps = max(avg_nn * 1.65, eps * factor)
+                trial_labels = np.array(
+                    down.cluster_dbscan(
+                        eps=trial_eps,
+                        min_points=max(8, min_points // 2),
+                        print_progress=False,
+                    )
+                )
+                trial_unique = [int(lbl) for lbl in set(trial_labels) if lbl >= 0]
+                if len(trial_unique) >= 2:
+                    labels = trial_labels
+                    unique_labels = trial_unique
+                    eps = round(trial_eps, 3)
+                    break
         clusters_info: List[Dict[str, Any]] = []
         colors = np.tile([0.45, 0.50, 0.58], (len(pts), 1))
 
@@ -736,9 +1124,12 @@ class Open3DService:
         pts = np.asarray(pcd.points)
 
         # Create 3 overlapping sector scans (overlapping shared core zone) with synthetic field drift
-        west_mask = pts[:, 0] <= 2.5
-        core_mask = (pts[:, 0] >= -4.0) & (pts[:, 0] <= 4.0)
-        east_mask = pts[:, 0] >= -2.5
+        x_min, x_max = float(np.min(pts[:, 0])), float(np.max(pts[:, 0]))
+        x_mid = (x_min + x_max) * 0.5
+        x_half = max((x_max - x_min) * 0.5, 1.0)
+        west_mask = pts[:, 0] <= (x_mid + x_half * 0.28)
+        core_mask = (pts[:, 0] >= (x_mid - x_half * 0.45)) & (pts[:, 0] <= (x_mid + x_half * 0.45))
+        east_mask = pts[:, 0] >= (x_mid - x_half * 0.28)
 
         scan_west = pts[west_mask]
         scan_core = pts[core_mask] + np.array([0.18, -0.14, 0.05])

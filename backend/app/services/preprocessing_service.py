@@ -83,7 +83,8 @@ class PreprocessingService:
                     radius=float(radius), max_nn=int(k_neighbors)
                 )
             )
-            if len(points) >= 15:
+            # Riemannian tangent-plane normal orientation is O(N^2) on large LiDAR scans; reserve it for small/medium clouds
+            if 15 <= len(points) <= 20000:
                 try:
                     pcd.orient_normals_consistent_tangent_plane(k=min(15, len(points) - 1))
                 except Exception:
@@ -131,9 +132,19 @@ class PreprocessingService:
     def preprocess_point_cloud(
         points: np.ndarray, voxel_size: float = 0.05, remove_outliers: bool = True
     ) -> Dict:
-        """Full preprocessing pipeline powered by Open3D."""
+        """Full preprocessing pipeline powered by Open3D (bounded so 700k+ scans complete in <1s)."""
         original_count = len(points)
-        downsampled = PreprocessingService.voxel_downsample(points, voxel_size)
+
+        # Pre-stride huge multi-million point scans slightly before expensive KD-tree filters
+        working_pts = points
+        if original_count > 120000:
+            step = max(1, original_count // 120000)
+            working_pts = points[::step]
+
+        downsampled = PreprocessingService.voxel_downsample(working_pts, voxel_size)
+        if len(downsampled) > 65000:
+            step_d = max(1, len(downsampled) // 65000)
+            downsampled = downsampled[::step_d]
 
         if remove_outliers and len(downsampled) > 20:
             cleaned, _ = PreprocessingService.statistical_outlier_removal(downsampled)

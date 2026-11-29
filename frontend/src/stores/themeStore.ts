@@ -8,7 +8,7 @@ interface ThemeState {
   setMode: (mode: ThemeMode) => void;
 }
 
-const THEME_STORAGE_KEY = 'buildguard_theme_v3';
+const THEME_STORAGE_KEY = 'buildguard_theme_v5';
 
 function getResolved(mode: ThemeMode): 'dark' | 'light' {
   if (mode === 'system') {
@@ -22,19 +22,11 @@ function applyTheme(resolved: 'dark' | 'light') {
   document.documentElement.classList.add(resolved);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute('content', resolved === 'light' ? '#F4F8FD' : '#050509');
+    meta.setAttribute('content', resolved === 'light' ? '#F5F6FA' : '#080D1C');
   }
 }
 
-function readSavedMode(): ThemeMode {
-  try {
-    const raw = localStorage.getItem(THEME_STORAGE_KEY);
-    if (raw === 'dark' || raw === 'light' || raw === 'system') return raw;
-  } catch {}
-  return 'dark';
-}
-
-const savedMode = readSavedMode();
+const savedMode = (localStorage.getItem(THEME_STORAGE_KEY) as ThemeMode) || 'dark';
 const initialResolved = getResolved(savedMode);
 applyTheme(initialResolved);
 

@@ -131,25 +131,31 @@ export const LandingPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-bg-primary text-text-primary overflow-x-clip">
-      {/* ── Fixed Top Navbar (always visible while scrolling) ── */}
+    <div
+      className="min-h-screen text-text-primary overflow-x-clip transition-colors"
+      style={{
+        background:
+          'radial-gradient(circle at 38% 12%, rgb(var(--bg-navy)) 0%, rgb(var(--bg-primary)) 55%)',
+      }}
+    >
+      {/* ── Fixed Top Navbar (Matches Dashboard Spatial HUD Bar) ── */}
       <header
         className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 ${
           scrolled
-            ? 'backdrop-blur-2xl bg-bg-primary/92 border-b border-border-subtle shadow-card'
-            : 'bg-bg-primary/75 backdrop-blur-md border-b border-border-subtle/60'
+            ? 'backdrop-blur-2xl bg-bg-primary/85 border-b border-border-subtle/50 shadow-sm'
+            : 'bg-bg-primary/65 backdrop-blur-md border-b border-border-subtle/30'
         }`}
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-4">
           <Link to="/" className="flex items-center gap-3 group shrink-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#48C7F2] via-[#4169F5] to-[#1E3A8A] flex items-center justify-center shadow-glow-cyan group-hover:scale-105 transition-transform">
-              <Building className="w-5 h-5 text-white" />
+            <div className="w-9 h-9 rounded-full bg-white/80 dark:bg-[#0E1B30]/80 border border-slate-200 dark:border-white/15 flex items-center justify-center group-hover:scale-105 transition-transform">
+              <Building className="w-4 h-4 text-emerald-600 dark:text-[#A3E635]" />
             </div>
-            <div className="flex items-center gap-2">
-              <span className="font-display font-bold text-lg tracking-tight text-text-primary">
+            <div className="flex items-center gap-1.5">
+              <span className="font-sans font-bold text-lg tracking-tight text-text-primary">
                 BuildGuard
               </span>
-              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-accent-cyan/15 text-accent-cyan border border-accent-cyan/30">
+              <span className="text-xs font-bold text-emerald-600 dark:text-[#A3E635]">
                 AI
               </span>
             </div>
@@ -157,7 +163,7 @@ export const LandingPage: React.FC = () => {
 
           <nav
             aria-label="Primary navigation"
-            className="hidden lg:flex items-center gap-1 p-1 rounded-full bg-bg-card/90 border border-border-subtle text-xs font-medium shadow-sm"
+            className="hidden lg:flex items-center gap-1 p-1 rounded-full bg-white/80 dark:bg-[#0E1B30]/75 border border-slate-200 dark:border-white/15 text-xs font-medium shadow-sm backdrop-blur-xl"
           >
             {NAV_LINKS.map((item) => {
               const isActive = activeSection === item.id;
@@ -168,8 +174,8 @@ export const LandingPage: React.FC = () => {
                   onClick={(e) => scrollToSection(e, item.id)}
                   className={`px-3.5 py-1.5 rounded-full transition-all ${
                     isActive
-                      ? 'bg-accent-cyan text-white font-semibold shadow-sm'
-                      : 'text-text-secondary hover:text-text-primary hover:bg-bg-primary/70'
+                      ? 'bg-gradient-to-br from-[#A3E635] to-[#38BDF8] text-slate-950 font-semibold shadow-sm'
+                      : 'text-text-secondary hover:text-text-primary hover:bg-black/5 dark:hover:bg-white/10'
                   }`}
                 >
                   {item.label}
@@ -177,10 +183,10 @@ export const LandingPage: React.FC = () => {
               );
             })}
             <Link
-              to="/viewer/1"
-              className="px-3.5 py-1.5 rounded-full text-accent-amber font-semibold hover:bg-accent-amber/10 transition-colors"
+              to="/dashboard"
+              className="px-3.5 py-1.5 rounded-full text-emerald-600 dark:text-[#A3E635] font-semibold hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
             >
-              3D Studio
+              Dashboard
             </Link>
           </nav>
 
@@ -367,21 +373,24 @@ export const LandingPage: React.FC = () => {
       {/* ── Case Study ── */}
       <section id="case-study" className="scroll-mt-20 py-20 lg:py-28 relative">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="relative p-8 sm:p-10 lg:p-14 rounded-3xl overflow-hidden border border-accent-purple/30 shadow-glass">
-            <div className="absolute inset-0 bg-gradient-to-br from-accent-purple/15 via-bg-card to-accent-blue/15" />
-            <div className="absolute -top-24 -right-24 w-80 h-80 bg-accent-purple/15 rounded-full blur-3xl pointer-events-none" />
-            <div className="absolute -bottom-24 -left-24 w-80 h-80 bg-accent-blue/15 rounded-full blur-3xl pointer-events-none" />
+          <div className="relative p-8 sm:p-10 lg:p-14 rounded-3xl overflow-hidden glass-card">
+            <img
+              src="/images/buildings/itc-royal-bengal.jpg"
+              alt="ITC Royal Bengal"
+              className="absolute inset-0 w-full h-full object-cover opacity-20 dark:opacity-30 pointer-events-none"
+            />
+            <div className="absolute inset-0 bg-gradient-to-br from-white/90 via-white/80 to-white/70 dark:from-[#071121]/92 dark:via-[#0B1628]/82 dark:to-[#0E223D]/70 pointer-events-none" />
 
             <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
               <div className="lg:col-span-7 space-y-5">
-                <span className="px-3 py-1 rounded-full bg-accent-purple/20 border border-accent-purple/40 text-accent-violet text-xs font-bold tracking-wider uppercase inline-flex items-center gap-1.5">
+                <span className="px-3 py-1 rounded-full bg-emerald-500/15 dark:bg-[#A3E635]/15 border border-emerald-500/30 dark:border-[#A3E635]/35 text-emerald-700 dark:text-[#A3E635] text-xs font-bold tracking-wider uppercase inline-flex items-center gap-1.5">
                   <Award className="w-3.5 h-3.5" />
                   <span>Featured Benchmark Case Study</span>
                 </span>
                 <h2 className="text-3xl sm:text-4xl font-display font-bold text-text-primary tracking-tight leading-tight">
                   ITC Royal Bengal
                   <br />
-                  <span className="text-gradient">133m Architectural Landmark</span>
+                  <span className="text-[#0EA5E9] dark:text-[#A3E635]">133m Architectural Landmark</span>
                 </h2>
                 <p className="text-sm sm:text-base text-text-secondary leading-relaxed max-w-xl">
                   Designed by Hafeez Contractor and Development Architects. Inspect how BuildGuard AI audits the 16,400 sq. ft. pillarless Grand Ballroom transfer girders, Seismic Zone IV concrete core, and LEED Platinum MEP corridors.
@@ -391,8 +400,8 @@ export const LandingPage: React.FC = () => {
                     <span>Open 3D Case Study</span>
                     <ArrowRight className="w-4 h-4" />
                   </Link>
-                  <Link to="/projects/2" className="btn-ghost text-xs py-3 px-6">
-                    <span>View Audit Record</span>
+                  <Link to="/dashboard" className="btn-ghost text-xs py-3 px-6">
+                    <span>Open Spatial HUD</span>
                   </Link>
                 </div>
               </div>

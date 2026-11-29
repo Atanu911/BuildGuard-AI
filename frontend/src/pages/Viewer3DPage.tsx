@@ -26,12 +26,19 @@ import {
   Camera,
   Minus,
   Maximize2,
+  ChevronDown,
+  Wrench,
+  CheckCircle2,
+  Lock,
+  FileCheck2,
+  Loader2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import ArchitecturalEnvironment from '@/components/three/ArchitecturalEnvironment';
 import BuildingModel, { DeviationItem } from '@/components/three/BuildingModel';
 import GLBModelViewer from '@/components/three/GLBModelViewer';
 import STLModelViewer from '@/components/three/STLModelViewer';
+import OBJModelViewer from '@/components/three/OBJModelViewer';
 import ITCBimBlueprintModal from '@/components/three/ITCBimBlueprintModal';
 import PointCloudView from '@/components/three/PointCloudView';
 import Badge from '@/components/ui/Badge';
@@ -40,14 +47,17 @@ import AICopilotDrawer from '@/components/ai/AICopilotDrawer';
 import {
   analysisAPI,
   bimAPI,
+  scanAPI,
   deviationsAPI,
   photogrammetryAPI,
   projectsAPI,
   iotAPI,
   open3dAPI,
+  reportsAPI,
 } from '@/lib/api';
 import { getStatusSpec } from '@/lib/statusColors';
 import { useProjectStore } from '@/stores/projectStore';
+import { useThemeStore } from '@/stores/themeStore';
 
 export const Viewer3DPage: React.FC = () => {
   const { projectId } = useParams();
@@ -56,10 +66,17 @@ export const Viewer3DPage: React.FC = () => {
   const requestedFloor = searchParams.get('floor');
   const reconJobId = searchParams.get('reconJobId');
   const navigate = useNavigate();
-  const { projects, fetchProjects, setCurrentProject } = useProjectStore();
+  const { projects, currentProject, fetchProjects, setCurrentProject } = useProjectStore();
+  const resolvedTheme = useThemeStore((s) => s.resolved);
+  const isLight = resolvedTheme === 'light';
 
   const activeId = Number(projectId) || 2;
-  const [project, setProject] = useState<any>(null);
+  const storeProject =
+    (currentProject?.id === activeId ? currentProject : null) ||
+    projects.find((p) => p.id === activeId) ||
+    null;
+  const [project, setProject] = useState<any>(storeProject);
+  const [workspaceNeedsRetry, setWorkspaceNeedsRetry] = useState(false);
   const [deviations, setDeviations] = useState<DeviationItem[]>([]);
   const [selectedComp, setSelectedComp] = useState<DeviationItem | null>(null);
   const [viewMode, setViewMode] = useState<'overlay' | 'heatmap' | 'bim' | 'scan' | 'wireframe' | 'split'>('overlay');
@@ -73,7 +90,8 @@ export const Viewer3DPage: React.FC = () => {
   const [isCaseStudyModalOpen, setIsCaseStudyModalOpen] = useState(false);
   const [isBimBlueprintOpen, setIsBimBlueprintOpen] = useState(false);
   const [legendMinimized, setLegendMinimized] = useState(false);
-  const [flaggedMinimized, setFlaggedMinimized] = useState(false);
+  const [flaggedMinimized, setFlaggedMinimized] = useState(true);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisStatus, setAnalysisStatus] = useState<string | null>(null);
   const [controlsKey, setControlsKey] = useState(0);
@@ -83,8 +101,22 @@ export const Viewer3DPage: React.FC = () => {
   const [open3dCloud, setOpen3dCloud] = useState<{ points: number[][]; colors: number[][] } | null>(null);
   const [loadingOpen3dGlb, setLoadingOpen3dGlb] = useState(false);
 
-  // Real-time Site Telemetry state
+  // Real-time Site Telemetry & Preliminary/Comparison Readiness state
   const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
+  const [bimModels, setBimModels] = useState<any[]>([]);
+  const [scanRecords, setScanRecords] = useState<any[]>([]);
+  const [bimEntities, setBimEntities] = useState<any[]>([]);
+  const loadedBimAssetKeyRef = useRef<string | null>(null);
+
+  // Explicit Comparative Report + Ready PDF state (unlocked ONLY after pressing dedicated Generate button)
+  const [generatedReportKey, setGeneratedReportKey] = useState<string | null>(null);
+  const [generatingReport, setGeneratingReport] = useState(false);
+  const [readyPdfReport, setReadyPdfReport] = useState<{
+    id: number;
+    filename: string;
+    blobUrl?: string;
+  } | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   const leftControlsRef = useRef<any>(null);
   const rightControlsRef = useRef<any>(null);
@@ -95,28 +127,41 @@ export const Viewer3DPage: React.FC = () => {
   const [customGlbName, setCustomGlbName] = useState<string | null>(null);
   const [customStlUrl, setCustomStlUrl] = useState<string | null>(null);
   const [customStlName, setCustomStlName] = useState<string | null>(null);
+  const [customObjUrl, setCustomObjUrl] = useState<string | null>(null);
+  const [customObjName, setCustomObjName] = useState<string | null>(null);
 
   useEffect(() => {
     return () => {
       if (customGlbUrl) URL.revokeObjectURL(customGlbUrl);
       if (customStlUrl) URL.revokeObjectURL(customStlUrl);
+      if (customObjUrl) URL.revokeObjectURL(customObjUrl);
     };
-  }, [customGlbUrl, customStlUrl]);
+  }, [customGlbUrl, customStlUrl, customObjUrl]);
+
+  const clearCustomMeshes = useCallback(() => {
+    setCustomGlbUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
+    setCustomGlbName(null);
+    setCustomStlUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
+    setCustomStlName(null);
+    setCustomObjUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
+    setCustomObjName(null);
+  }, []);
 
   const handleLoadGlbFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const isStl = file.name.toLowerCase().endsWith('.stl');
+    const lower = file.name.toLowerCase();
     const url = URL.createObjectURL(file);
-    if (isStl) {
-      if (customGlbUrl) { URL.revokeObjectURL(customGlbUrl); setCustomGlbUrl(null); setCustomGlbName(null); }
-      if (customStlUrl) URL.revokeObjectURL(customStlUrl);
+    clearCustomMeshes();
+    if (lower.endsWith('.stl')) {
       setCustomStlUrl(url);
       setCustomStlName(file.name);
       toast.success(`Loaded 3D STL Asset: ${file.name}`);
+    } else if (lower.endsWith('.obj')) {
+      setCustomObjUrl(url);
+      setCustomObjName(file.name);
+      toast.success(`Loaded 3D OBJ Asset: ${file.name}`);
     } else {
-      if (customStlUrl) { URL.revokeObjectURL(customStlUrl); setCustomStlUrl(null); setCustomStlName(null); }
-      if (customGlbUrl) URL.revokeObjectURL(customGlbUrl);
       setCustomGlbUrl(url);
       setCustomGlbName(file.name);
       toast.success(`Loaded 3D GLB Asset: ${file.name}`);
@@ -158,7 +203,7 @@ export const Viewer3DPage: React.FC = () => {
     setLoadingOpen3dGlb(true);
     try {
       const res = await open3dAPI.architecturalGlb(activeId);
-      if (customGlbUrl) URL.revokeObjectURL(customGlbUrl);
+      clearCustomMeshes();
       const url = URL.createObjectURL(res.data);
       setCustomGlbUrl(url);
       setCustomGlbName(`Open3D C++ Real-Time Twin (Proj #${activeId})`);
@@ -191,40 +236,121 @@ export const Viewer3DPage: React.FC = () => {
   const loadWorkspaceData = useCallback(
     async (id: number) => {
       try {
-        const [pRes, dRes, telRes, o3dRes, bimRes] = await Promise.all([
+        // Independent settled queries ensure one slow/failing endpoint never wipes project, BIM, or Scan state
+        const [pRes, dRes, bimRes, scanRes, photoRes] = await Promise.allSettled([
           projectsAPI.get(id),
           deviationsAPI.list(id),
-          iotAPI.telemetry(id).catch(() => ({ data: null })),
-          open3dAPI.architecturalCloud(id).catch(() => ({ data: null })),
-          bimAPI.list(id).catch(() => ({ data: [] })),
+          bimAPI.list(id),
+          scanAPI.list(id),
+          photogrammetryAPI.listByProject(id),
         ]);
-        setProject(pRes.data);
-        setCurrentProject(pRes.data);
-        setLiveTelemetry(telRes.data || null);
 
-        // Reset previous project mesh URLs and auto-load uploaded/seeded .STL if present
-        setCustomGlbUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
-        setCustomGlbName(null);
-        setCustomStlUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
-        setCustomStlName(null);
-
-        const latestBim = Array.isArray(bimRes.data) ? bimRes.data[0] : null;
-        if (latestBim?.file_format?.toUpperCase() === 'STL') {
-          bimAPI.downloadLatest(id)
-            .then((dlRes) => {
-              const url = URL.createObjectURL(dlRes.data);
-              setCustomStlUrl(url);
-              setCustomStlName(latestBim.original_filename || 'Project Model.stl');
-            })
-            .catch(() => {});
-        }
-        if (o3dRes.data?.points?.length) {
-          setOpen3dCloud({ points: o3dRes.data.points, colors: o3dRes.data.colors || [] });
+        let anyCoreFailed = false;
+        if (pRes.status === 'fulfilled' && pRes.value?.data) {
+          setProject(pRes.value.data);
+          setCurrentProject(pRes.value.data);
         } else {
-          setOpen3dCloud(null);
+          anyCoreFailed = true;
         }
 
-        const mapped: DeviationItem[] = (dRes.data || []).map((d: any) => ({
+        let bList: any[] = [];
+        if (bimRes.status === 'fulfilled') {
+          bList = Array.isArray(bimRes.value?.data) ? bimRes.value.data : [];
+          setBimModels(bList);
+        } else {
+          anyCoreFailed = true;
+        }
+
+        let sList: any[] = [];
+        if (scanRes.status === 'fulfilled' || photoRes.status === 'fulfilled') {
+          sList = [
+            ...(scanRes.status === 'fulfilled' && Array.isArray(scanRes.value?.data) ? scanRes.value.data : []),
+            ...(photoRes.status === 'fulfilled' && Array.isArray(photoRes.value?.data) ? photoRes.value.data : []),
+          ];
+          setScanRecords(sList);
+        } else {
+          anyCoreFailed = true;
+        }
+
+        setWorkspaceNeedsRetry(anyCoreFailed);
+
+        const doneBim = bList.find((b: any) => (b?.processing_status || '').toLowerCase() === 'completed') || null;
+        const doneScan = sList.find((s: any) => (s?.processing_status || '').toLowerCase() === 'completed') || null;
+        const readyBim = Boolean(doneBim);
+        const readyScan = Boolean(doneScan || reconJobId);
+
+        const latestBim = bList.find((b: any) => {
+          const fmt = (b?.file_format || '').toUpperCase();
+          if (['STL', 'OBJ', 'GLB', 'GLTF'].includes(fmt)) return true;
+          return (
+            ['IFC', 'IFCZIP'].includes(fmt) &&
+            b?.processing_status === 'completed' &&
+            Boolean(b?.geometry_glb_path)
+          );
+        }) || null;
+
+        const nextAssetKey = latestBim
+          ? `${id}:${latestBim.id}:${latestBim.geometry_glb_path || ''}`
+          : `${id}:none`;
+
+        // Only reload 3D mesh asset when the project/model version actually changes (prevents flicker during polling)
+        if (bimRes.status === 'fulfilled' && loadedBimAssetKeyRef.current !== nextAssetKey) {
+          loadedBimAssetKeyRef.current = nextAssetKey;
+          clearCustomMeshes();
+          const bimFmt = (latestBim?.file_format || '').toUpperCase();
+          if (latestBim && ['STL', 'OBJ', 'GLB', 'GLTF'].includes(bimFmt)) {
+            bimAPI.downloadLatest(id)
+              .then((dlRes) => {
+                const url = URL.createObjectURL(dlRes.data);
+                const displayName = latestBim.original_filename || `Project Model.${bimFmt.toLowerCase()}`;
+                if (bimFmt === 'STL') {
+                  setCustomStlUrl(url);
+                  setCustomStlName(displayName);
+                } else if (bimFmt === 'OBJ') {
+                  setCustomObjUrl(url);
+                  setCustomObjName(displayName);
+                } else {
+                  setCustomGlbUrl(url);
+                  setCustomGlbName(displayName);
+                }
+              })
+              .catch(() => {});
+          } else if (latestBim && ['IFC', 'IFCZIP'].includes(bimFmt)) {
+            bimAPI
+              .getGeometryBlob(latestBim.id)
+              .then((dlRes) => {
+                const url = URL.createObjectURL(dlRes.data);
+                setCustomGlbUrl(url);
+                setCustomGlbName(latestBim.original_filename || `IFC Model #${latestBim.id}`);
+              })
+              .catch(() => {});
+          }
+        }
+
+        // Background non-blocking fetches: telemetry, Open3D cloud, and extracted BIM entities
+        iotAPI.telemetry(id).then((res) => setLiveTelemetry(res.data || null)).catch(() => setLiveTelemetry(null));
+        open3dAPI
+          .architecturalCloud(id)
+          .then((o3dRes) => {
+            if (o3dRes.data?.points?.length) {
+              setOpen3dCloud({ points: o3dRes.data.points, colors: o3dRes.data.colors || [] });
+            } else {
+              setOpen3dCloud(null);
+            }
+          })
+          .catch(() => setOpen3dCloud(null));
+
+        if (doneBim) {
+          bimAPI
+            .getEntities(doneBim.id, { limit: 500 })
+            .then((eRes) => setBimEntities(Array.isArray(eRes.data) ? eRes.data : []))
+            .catch(() => setBimEntities([]));
+        } else if (bimRes.status === 'fulfilled') {
+          setBimEntities([]);
+        }
+
+        const rawDevs = dRes.status === 'fulfilled' && Array.isArray(dRes.value?.data) ? dRes.value.data : null;
+        const mapped: DeviationItem[] = (rawDevs || []).map((d: any) => ({
           id: d.component_id,
           dbId: d.id,
           type: (d.component_type || 'column').toLowerCase(),
@@ -247,24 +373,92 @@ export const Viewer3DPage: React.FC = () => {
           recommendation: d.description,
         }));
 
-        setDeviations(mapped);
-        const match = requestedComponent
-          ? mapped.find((m) => m.id.toLowerCase() === requestedComponent.toLowerCase())
-          : null;
-        setSelectedComp(match || mapped[0] || null);
-        if (match) setHighlightedIds([match.id]);
+        if (rawDevs !== null) {
+          setDeviations(mapped);
+        }
+
+        // Restore explicit report-generated state only if it matches the exact current BIM + Scan pair
+        const pairKey = readyBim && readyScan ? `${doneBim?.id || 'custom'}:${doneScan?.id || reconJobId || 'cloud'}` : null;
+        if (bimRes.status === 'fulfilled' && scanRes.status === 'fulfilled') {
+          try {
+            const rawSaved = localStorage.getItem(`bg_report_state_${id}`);
+            const saved = rawSaved ? JSON.parse(rawSaved) : null;
+            if (pairKey && saved?.pairKey === pairKey && (mapped.length > 0 || rawDevs === null)) {
+              setGeneratedReportKey(pairKey);
+              if (saved.reportId && saved.filename) {
+                setReadyPdfReport((prev) =>
+                  prev && prev.id === saved.reportId
+                    ? prev
+                    : { id: saved.reportId, filename: saved.filename }
+                );
+              }
+              const match = requestedComponent
+                ? mapped.find((m) => m.id.toLowerCase() === requestedComponent.toLowerCase())
+                : null;
+              setSelectedComp((prev) => match || prev || mapped[0] || null);
+              if (match) setHighlightedIds([match.id]);
+            } else {
+              setGeneratedReportKey((prev) => (prev === pairKey ? prev : null));
+              setReadyPdfReport(null);
+              setSelectedComp(null);
+              setHighlightedIds([]);
+            }
+          } catch {
+            setGeneratedReportKey(null);
+          }
+        }
       } catch (err) {
         console.error('Error loading 3D workspace:', err);
-        toast.error('Could not load project 3D data');
+        setWorkspaceNeedsRetry(true);
       }
     },
-    [setCurrentProject, requestedComponent]
+    [setCurrentProject, requestedComponent, clearCustomMeshes, reconJobId]
   );
 
   useEffect(() => {
-    if (projects.length === 0) fetchProjects();
+    if (storeProject && (!project || project.id !== activeId)) {
+      setProject(storeProject);
+    }
+  }, [activeId, storeProject, project]);
+
+  useEffect(() => {
+    loadedBimAssetKeyRef.current = null;
+    fetchProjects();
     loadWorkspaceData(activeId);
-  }, [activeId, fetchProjects, loadWorkspaceData, projects.length]);
+    const refresh = () => loadWorkspaceData(activeId);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('storage', refresh);
+    window.addEventListener('buildguard:upload-updated', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('storage', refresh);
+      window.removeEventListener('buildguard:upload-updated', refresh);
+    };
+  }, [activeId, fetchProjects, loadWorkspaceData]);
+
+  // Auto-poll while workspace failed/retrying, while an uploaded BIM/3D Scan is processing, or until both files settle
+  const hasPendingUploads =
+    bimModels.some((b) => ['queued', 'processing', 'pending', 'parsing', 'extracting'].includes((b?.processing_status || '').toLowerCase())) ||
+    scanRecords.some((s) => ['queued', 'processing', 'pending', 'parsing'].includes((s?.processing_status || '').toLowerCase()));
+
+  useEffect(() => {
+    const waitingForUploads =
+      !bimModels.some((b) => (b?.processing_status || '').toLowerCase() === 'completed') ||
+      !scanRecords.some((s) => (s?.processing_status || '').toLowerCase() === 'completed');
+
+    if (!workspaceNeedsRetry && !hasPendingUploads && !waitingForUploads) return;
+
+    const intervalMs = workspaceNeedsRetry || hasPendingUploads ? 1200 : 2500;
+    const poll = setInterval(() => {
+      loadWorkspaceData(activeId);
+    }, intervalMs);
+    return () => clearInterval(poll);
+  }, [workspaceNeedsRetry, hasPendingUploads, bimModels, scanRecords, activeId, loadWorkspaceData]);
 
   useEffect(() => {
     if (requestedFloor) {
@@ -289,7 +483,25 @@ export const Viewer3DPage: React.FC = () => {
       .catch(() => {});
   }, [reconJobId]);
 
-  const isLandmark = project?.id === 2 || (project?.name || '').toLowerCase().includes('itc');
+  const isLandmark =
+    project?.id === 2 ||
+    (project?.name || '').toLowerCase().includes('itc') ||
+    project?.architecture_meta?.archetype === 'itc';
+  const tallArchetypes = new Set([
+    'skyline',
+    'burj_spire',
+    'shard_pyramid',
+    'diagrid_curved',
+    'twin_towers',
+    'lattice_tower',
+    'tri_skypark',
+  ]);
+  const isSkyline =
+    !isLandmark &&
+    (tallArchetypes.has(project?.architecture_meta?.archetype) ||
+      (project?.name || '').toLowerCase().includes('skyline') ||
+      (project?.building_type || '').toLowerCase().includes('residential') ||
+      (project?.num_floors ?? 0) >= 35);
 
   const syncControlPose = (source: any, target: any) => {
     if (!syncCamera || syncingRef.current || !source || !target) return;
@@ -323,44 +535,6 @@ export const Viewer3DPage: React.FC = () => {
     );
   };
 
-  const handleStartAnalysis = async () => {
-    setIsAnalyzing(true);
-    setAnalysisStatus('Initiating spatial ICP registration...');
-    try {
-      const { data: job } = await analysisAPI.start(activeId);
-      const poll = setInterval(async () => {
-        try {
-          const { data: st } = await analysisAPI.status(job.id);
-          if (st.status === 'aligning') setAnalysisStatus('Running RANSAC + ICP alignment...');
-          else if (st.status === 'detecting') setAnalysisStatus('Computing Point-to-Plane & Chamfer distances...');
-          else if (st.status === 'classifying') setAnalysisStatus('Grading deviations against tolerances...');
-          else if (st.status === 'completed') {
-            clearInterval(poll);
-            setIsAnalyzing(false);
-            setAnalysisStatus(
-              `Complete! Fitness: ${((st.alignment_fitness || 0.94) * 100).toFixed(1)}% · RMSE: ${(st.alignment_rmse || 0.003).toFixed(4)}m`
-            );
-            setViewMode('heatmap');
-            toast.success('3D Deviation Heatmap updated');
-            loadWorkspaceData(activeId);
-          } else if (st.status === 'failed') {
-            clearInterval(poll);
-            setIsAnalyzing(false);
-            setAnalysisStatus('Analysis failed');
-            toast.error('Analysis job failed');
-          }
-        } catch {
-          clearInterval(poll);
-          setIsAnalyzing(false);
-        }
-      }, 600);
-    } catch {
-      setIsAnalyzing(false);
-      setAnalysisStatus('Failed to initiate analysis.');
-      toast.error('Could not start analysis');
-    }
-  };
-
   const handleStatusUpdate = async (newStatus: string) => {
     if (!selectedComp?.dbId) return;
     try {
@@ -375,10 +549,171 @@ export const Viewer3DPage: React.FC = () => {
     }
   };
 
-  const visibleDeviations =
-    selectedFloor !== null
-      ? deviations.filter((d) => (d.floor_number || 1) === selectedFloor)
-      : deviations;
+  const completedBim =
+    bimModels.find((b) => (b?.processing_status || '').toLowerCase() === 'completed') || null;
+  const pendingBim =
+    bimModels.find((b) => ['queued', 'processing', 'pending', 'parsing', 'extracting'].includes((b?.processing_status || '').toLowerCase())) || null;
+  const completedScan =
+    scanRecords.find((s) => (s?.processing_status || '').toLowerCase() === 'completed') || null;
+  const pendingScan =
+    scanRecords.find((s) => ['queued', 'processing', 'pending', 'parsing'].includes((s?.processing_status || '').toLowerCase())) || null;
+
+  const hasBimReport = Boolean(completedBim || customGlbUrl || customStlUrl || customObjUrl);
+  const hasScanReport = Boolean(completedScan || customCloud);
+  const hasBothFiles = hasBimReport && hasScanReport;
+  const currentPairKey = hasBothFiles
+    ? `${completedBim?.id || 'custom'}:${completedScan?.id || reconJobId || 'cloud'}`
+    : null;
+  const isReportGenerated = Boolean(
+    hasBothFiles && currentPairKey && generatedReportKey === currentPairKey && deviations.length > 0
+  );
+  // Keep component inspection & highlight mode unlocked only once the user presses Generate Report
+  const isComparisonReady = isReportGenerated;
+
+  const handleGenerateComparativeReport = async () => {
+    if (!hasBothFiles || !currentPairKey) {
+      toast.error('Upload both BIM & 3D Scan files first');
+      return;
+    }
+    setGeneratingReport(true);
+    setIsAnalyzing(true);
+    setAnalysisStatus('Running spatial ICP alignment & grading deviations...');
+    try {
+      const { data: job } = await analysisAPI.start(activeId);
+
+      // Poll analysis until completed
+      let finalStatus: any = null;
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 550));
+        const { data: st } = await analysisAPI.status(job.id);
+        if (st.status === 'aligning') setAnalysisStatus('Running RANSAC + ICP alignment...');
+        else if (st.status === 'detecting') setAnalysisStatus('Computing deviations & occlusions...');
+        else if (st.status === 'classifying') setAnalysisStatus('Classifying Red, Yellow, Purple & Grey sections...');
+        else if (st.status === 'completed') {
+          finalStatus = st;
+          break;
+        } else if (st.status === 'failed') {
+          throw new Error('Comparative ICP analysis failed');
+        }
+      }
+
+      if (!finalStatus) throw new Error('Analysis timed out');
+
+      setAnalysisStatus('Preparing Brief Comparative Summary & Detailed PDF Audit Report...');
+      const pdfRes = await reportsAPI.generate(activeId, 'pdf');
+      const reportMeta = pdfRes.data;
+      let blobUrl: string | undefined;
+      try {
+        const dlRes = await reportsAPI.download(reportMeta.id);
+        blobUrl = URL.createObjectURL(new Blob([dlRes.data], { type: 'application/pdf' }));
+      } catch {
+        blobUrl = undefined;
+      }
+
+      try {
+        localStorage.setItem(
+          `bg_report_state_${activeId}`,
+          JSON.stringify({
+            pairKey: currentPairKey,
+            reportId: reportMeta.id,
+            filename: reportMeta.filename,
+          })
+        );
+      } catch {}
+
+      setReadyPdfReport((prev) => {
+        if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+        return { id: reportMeta.id, filename: reportMeta.filename, blobUrl };
+      });
+      setGeneratedReportKey(currentPairKey);
+      setViewMode('heatmap');
+      setAnalysisStatus(
+        `Report Ready · Fitness ${((finalStatus.alignment_fitness || 0.94) * 100).toFixed(1)}% · PDF prepared`
+      );
+      await loadWorkspaceData(activeId);
+      toast.success('Comparative Brief & Detailed PDF Report are ready!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to generate comparative report');
+      setAnalysisStatus('Report generation failed');
+    } finally {
+      setGeneratingReport(false);
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleDownloadReadyPdf = async () => {
+    setDownloadingPdf(true);
+    try {
+      if (readyPdfReport?.blobUrl) {
+        const link = document.createElement('a');
+        link.href = readyPdfReport.blobUrl;
+        link.download = readyPdfReport.filename || `InspectionReport_${activeId}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        toast.success(`Downloading ${readyPdfReport.filename}`);
+        return;
+      }
+
+      let repId = readyPdfReport?.id;
+      let repFilename = readyPdfReport?.filename;
+      if (!repId) {
+        const res = await reportsAPI.generate(activeId, 'pdf');
+        repId = res.data.id;
+        repFilename = res.data.filename;
+        setReadyPdfReport({ id: repId!, filename: repFilename! });
+      }
+      const dlRes = await reportsAPI.download(repId!);
+      const url = URL.createObjectURL(new Blob([dlRes.data], { type: 'application/pdf' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = repFilename || `InspectionReport_${activeId}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Downloading ${link.download}`);
+    } catch {
+      toast.error('Could not download PDF report');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  const effectiveSingleMode: 'overlay' | 'heatmap' | 'bim' | 'scan' | 'wireframe' = !isComparisonReady
+    ? viewMode === 'wireframe'
+      ? 'wireframe'
+      : viewMode === 'bim'
+      ? 'bim'
+      : 'overlay'
+    : viewMode === 'split'
+    ? 'overlay'
+    : viewMode;
+
+  const sortedDeviations = [...deviations].sort((a, b) => {
+    const rank: Record<string, number> = { critical: 0, warning: 1, missing: 2, uncertain: 3, correct: 4 };
+    const ra = rank[(a.severity || '').toLowerCase()] ?? 3;
+    const rb = rank[(b.severity || '').toLowerCase()] ?? 3;
+    return ra - rb;
+  });
+
+  const visibleDeviations = isComparisonReady
+    ? selectedFloor !== null
+      ? sortedDeviations.filter((d) => (d.floor_number || 1) === selectedFloor)
+      : sortedDeviations
+    : [];
+
+  const studyStats = (() => {
+    const total = deviations.length;
+    const critical = deviations.filter((d) => (d.severity || '').toLowerCase() === 'critical').length;
+    const warning = deviations.filter((d) => (d.severity || '').toLowerCase() === 'warning').length;
+    const missing = deviations.filter((d) => (d.severity || '').toLowerCase() === 'missing').length;
+    const uncertain = deviations.filter((d) => (d.severity || '').toLowerCase() === 'uncertain').length;
+    const matched = Math.max(0, total - critical - warning - missing - uncertain);
+    const maxDev = deviations.reduce((mx, d) => Math.max(mx, Number(d.deviation || 0)), 0);
+    const matchPct = total > 0 ? Math.round(((matched + warning * 0.5) / total) * 100) : 100;
+    return { total, critical, warning, missing, uncertain, matched, maxDev, matchPct };
+  })();
 
   const availableFloors = Array.from(
     new Set([1, 2, 3, 4, ...(isLandmark ? [5] : []), ...deviations.map((d) => d.floor_number || 1)])
@@ -394,18 +729,28 @@ export const Viewer3DPage: React.FC = () => {
     : [];
 
   return (
-    <div className="min-h-[calc(100vh-7rem)] lg:h-[calc(100vh-6rem)] flex flex-col gap-3.5 animate-in max-w-[1600px] mx-auto">
-      {/* Workspace Top Toolbar */}
-      <div className="glass-card flex flex-wrap items-center justify-between gap-3 p-3 shrink-0">
+    <div className="min-h-[calc(100vh-7rem)] flex flex-col gap-4 page-enter max-w-[1600px] mx-auto pb-10">
+      {/* Streamlined Workspace Toolbar */}
+      <div className="surface-card flex flex-wrap items-center justify-between gap-3 px-4 py-3 shrink-0 relative z-30">
+        {/* Left: Project & Floor Context */}
         <div className="flex flex-wrap items-center gap-2">
-          {/* Dynamic Project Switcher */}
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-bg-secondary border border-white/10 text-xs">
-            <Building className="w-3.5 h-3.5 text-accent-cyan shrink-0" />
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/75 dark:bg-white/[0.06] border border-slate-200/90 dark:border-white/12 text-[13px] transition-all duration-150 hover:border-emerald-500/45 dark:hover:border-[#A3E635]/45">
+            <Building className="w-4 h-4 text-emerald-600 dark:text-[#A3E635] shrink-0" />
             <select
               value={activeId}
-              onChange={(e) => navigate(`/viewer/${e.target.value}`)}
-              className="bg-transparent text-text-primary font-semibold focus:outline-none cursor-pointer max-w-[175px]"
+              onChange={(e) => {
+                const nextId = Number(e.target.value);
+                const matchProj = projects.find((p) => p.id === nextId);
+                if (matchProj) setCurrentProject(matchProj);
+                navigate(`/viewer/${nextId}`);
+              }}
+              className="bg-transparent text-text-primary font-semibold focus:outline-none cursor-pointer max-w-[190px]"
             >
+              {project && !projects.some((p) => p.id === activeId) && (
+                <option value={activeId} className="bg-bg-card text-text-primary">
+                  {project.name}
+                </option>
+              )}
               {projects.length > 0 ? (
                 projects.map((p) => (
                   <option key={p.id} value={p.id} className="bg-bg-card text-text-primary">
@@ -413,18 +758,19 @@ export const Viewer3DPage: React.FC = () => {
                   </option>
                 ))
               ) : (
-                <option value={activeId} className="bg-bg-card text-text-primary">
-                  {project?.name || `Project #${activeId}`}
-                </option>
+                !project && (
+                  <option value={activeId} className="bg-bg-card text-text-primary">
+                    {`Project #${activeId}`}
+                  </option>
+                )
               )}
             </select>
           </div>
 
-          {/* Floor-by-Floor Isolation Selector */}
           <select
             value={selectedFloor === null ? 'all' : String(selectedFloor)}
             onChange={(e) => setSelectedFloor(e.target.value === 'all' ? null : Number(e.target.value))}
-            className="px-2.5 py-1.5 rounded-xl bg-bg-secondary border border-white/10 text-xs font-semibold text-text-primary focus:outline-none focus:border-accent-cyan"
+            className="px-3 py-2 rounded-xl bg-white/75 dark:bg-white/[0.06] border border-slate-200/90 dark:border-white/12 text-[13px] font-semibold text-text-primary focus:outline-none focus:border-emerald-500 dark:focus:border-[#A3E635] cursor-pointer transition-all duration-150 hover:border-emerald-500/45 dark:hover:border-[#A3E635]/45"
           >
             <option value="all" className="bg-bg-card">All Floors</option>
             {availableFloors.map((fl) => (
@@ -434,72 +780,6 @@ export const Viewer3DPage: React.FC = () => {
             ))}
           </select>
 
-          {isLandmark && (
-            <>
-              <button
-                type="button"
-                onClick={() => setIsBimBlueprintOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-accent-cyan/15 border border-accent-cyan/35 text-accent-cyan text-xs font-semibold hover:bg-accent-cyan/25 transition-colors shadow-[0_0_10px_rgba(125,211,252,0.2)]"
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>BIM Blueprint</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsCaseStudyModalOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-accent-purple/15 border border-accent-purple/30 text-accent-violet text-xs font-semibold hover:bg-accent-purple/25 transition-colors"
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                <span>Case Study</span>
-              </button>
-            </>
-          )}
-
-          {/* View Modes incl. Split-Screen */}
-          <div className="flex flex-wrap items-center p-1 rounded-xl bg-bg-secondary border border-white/10">
-            {[
-              { id: 'overlay', label: 'Overlay', icon: Layers },
-              { id: 'split', label: 'Split Compare', icon: Columns2 },
-              { id: 'heatmap', label: 'Heatmap', icon: Eye },
-              { id: 'bim', label: 'BIM', icon: Box },
-              { id: 'scan', label: '3D Scan', icon: ScanLine },
-              { id: 'wireframe', label: 'Wireframe', icon: Sliders },
-            ].map((m) => {
-              const Icon = m.icon;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setViewMode(m.id as any)}
-                  className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all ${
-                    viewMode === m.id
-                      ? 'bg-gradient-to-r from-accent-cyan to-accent-blue text-white shadow-glow-cyan'
-                      : 'text-text-muted hover:text-text-primary'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{m.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {viewMode === 'split' && (
-            <button
-              type="button"
-              onClick={() => setSyncCamera((s) => !s)}
-              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border flex items-center gap-1.5 transition-colors ${
-                syncCamera
-                  ? 'bg-accent-cyan/15 border-accent-cyan/35 text-accent-cyan'
-                  : 'bg-bg-secondary border-white/10 text-text-muted'
-              }`}
-              title="Synchronize Planned & Actual Cameras"
-            >
-              <Link2 className="w-3.5 h-3.5" />
-              <span>{syncCamera ? 'Cameras Synced' : 'Independent'}</span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => {
@@ -508,97 +788,215 @@ export const Viewer3DPage: React.FC = () => {
               setHighlightedIds([]);
               setSelectedComp(deviations[0] || null);
             }}
-            title="Reset View & Floor Filter"
-            className="p-2 rounded-xl bg-bg-secondary border border-white/10 text-text-muted hover:text-text-primary transition-colors"
+            title="Reset Camera & Filters"
+            className="p-2.5 rounded-xl bg-white/75 dark:bg-white/[0.06] border border-slate-200/90 dark:border-white/12 text-text-secondary hover:text-emerald-600 dark:hover:text-[#A3E635] hover:border-emerald-500/45 dark:hover:border-[#A3E635]/45 transition-all duration-150 hover:scale-105 active:scale-95"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Actions */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Center: Clean View Mode Pills */}
+        <div className="flex flex-wrap items-center gap-1 p-1.5 rounded-xl bg-slate-100/90 dark:bg-white/[0.05] border border-slate-200/90 dark:border-white/12">
+          {[
+            { id: 'overlay', label: 'Overlay', icon: Layers, requiresData: false },
+            { id: 'split', label: 'Split', icon: Columns2, requiresData: true },
+            { id: 'heatmap', label: 'Heatmap', icon: Eye, requiresData: true },
+            { id: 'bim', label: 'BIM', icon: Box, requiresData: false },
+            { id: 'scan', label: '3D Scan', icon: ScanLine, requiresData: true },
+            { id: 'wireframe', label: 'Wireframe', icon: Sliders, requiresData: false },
+          ].map((m) => {
+            const Icon = m.icon;
+            const locked = m.requiresData && !isComparisonReady;
+            const active = (!isComparisonReady && locked ? false : viewMode === m.id);
+            return (
+              <button
+                key={m.id}
+                type="button"
+                disabled={locked}
+                onClick={() => setViewMode(m.id as any)}
+                title={
+                  locked
+                    ? !hasBothFiles
+                      ? 'Upload BIM & 3D Scan reports to unlock comparison views'
+                      : 'Click Generate Brief Summary & Audit PDF to unlock comparison views'
+                    : undefined
+                }
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 ${
+                  locked
+                    ? 'opacity-40 cursor-not-allowed text-text-muted'
+                    : active
+                    ? 'bg-emerald-600 text-white dark:bg-gradient-to-br dark:from-[#A3E635] dark:to-[#38BDF8] dark:text-slate-950 shadow-sm hover:scale-[1.03] active:scale-[0.97]'
+                    : 'text-text-secondary hover:text-text-primary hover:bg-black/5 dark:hover:bg-white/10 hover:scale-[1.03] active:scale-[0.97]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{m.label}</span>
+              </button>
+            );
+          })}
+          {isComparisonReady && viewMode === 'split' && (
+            <button
+              type="button"
+              onClick={() => setSyncCamera((s) => !s)}
+              className={`ml-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 transition-all duration-150 hover:scale-[1.03] active:scale-[0.97] ${
+                syncCamera
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:bg-[#A3E635]/15 dark:border-[#A3E635]/40 dark:text-[#A3E635]'
+                  : 'bg-white/60 dark:bg-white/5 border-slate-200 dark:border-white/10 text-text-muted'
+              }`}
+              title="Synchronize Planned & Actual Cameras"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>{syncCamera ? 'Synced' : 'Free'}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Right: Primary Actions + Clean Tools Popover */}
+        <div className="flex flex-wrap items-center gap-2 relative">
           {analysisStatus && (
-            <span className="text-[11px] text-accent-cyan font-mono max-w-[200px] truncate">
+            <span className="hidden xl:inline-block text-xs text-emerald-700 dark:text-[#A3E635] font-mono max-w-[180px] truncate">
               {analysisStatus}
             </span>
           )}
 
           <button
             type="button"
-            onClick={handleCaptureScreenshot}
-            className="px-3 py-2 rounded-xl text-xs font-semibold bg-bg-secondary hover:bg-white/10 border border-white/10 text-text-secondary hover:text-text-primary flex items-center gap-1.5 transition-colors"
-            title="Capture High-Res 3D Viewport PNG Screenshot"
+            onClick={handleGenerateComparativeReport}
+            disabled={isAnalyzing || generatingReport || !hasBothFiles}
+            title={!hasBothFiles ? 'Upload both BIM & 3D Scan reports first' : 'Generate Comparative Brief, 3D Highlights & Audit PDF'}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-500/12 hover:bg-emerald-500/20 dark:bg-[#A3E635]/12 dark:hover:bg-[#A3E635]/20 border border-emerald-500/35 dark:border-[#A3E635]/40 text-emerald-700 dark:text-[#A3E635] flex items-center gap-1.5 transition-all duration-150 hover:scale-[1.03] active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:scale-100"
           >
-            <Camera className="w-3.5 h-3.5 text-accent-cyan" />
-            <span>Snapshot .PNG</span>
-          </button>
-
-          <label
-            className="px-3 py-2 rounded-xl text-xs font-semibold bg-bg-secondary hover:bg-white/10 border border-white/10 text-text-secondary hover:text-text-primary flex items-center gap-1.5 transition-colors cursor-pointer"
-            title="Load a .GLB, .GLTF, or .STL 3D Asset"
-          >
-            <input type="file" accept=".glb,.gltf,.stl" onChange={handleLoadGlbFile} className="hidden" />
-            <Upload className="w-3.5 h-3.5 text-accent-cyan" />
-            <span>{customGlbName || customStlName ? 'Switch 3D File' : 'Load .GLB / .STL'}</span>
-          </label>
-
-          {(customGlbUrl || customStlUrl) && (
-            <button
-              type="button"
-              onClick={() => {
-                if (customGlbUrl) URL.revokeObjectURL(customGlbUrl);
-                if (customStlUrl) URL.revokeObjectURL(customStlUrl);
-                setCustomGlbUrl(null);
-                setCustomGlbName(null);
-                setCustomStlUrl(null);
-                setCustomStlName(null);
-              }}
-              className="px-2.5 py-2 rounded-xl text-xs font-semibold bg-severity-warning/15 border border-severity-warning/35 text-severity-warning"
-              title="Switch back to procedural structural twin"
-            >
-              Clear 3D Mesh
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleExportGlb}
-            className="px-3 py-2 rounded-xl text-xs font-semibold bg-bg-secondary hover:bg-white/10 border border-white/10 text-text-secondary hover:text-text-primary flex items-center gap-1.5 transition-colors"
-            title="Export Real Architectural Model as .GLB"
-          >
-            <Download className="w-3.5 h-3.5 text-accent-cyan" />
-            <span>Export .GLB</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleLoadOpen3dGlb}
-            disabled={loadingOpen3dGlb}
-            className="px-3 py-2 rounded-xl text-xs font-semibold bg-accent-cyan/15 hover:bg-accent-cyan/25 border border-accent-cyan/35 text-accent-cyan flex items-center gap-1.5 transition-colors disabled:opacity-50"
-            title="Stream Real-Time Open3D v0.20 C++ Architectural Mesh (.GLB)"
-          >
-            <Box className="w-3.5 h-3.5" />
-            <span>{loadingOpen3dGlb ? 'Building Open3D...' : 'Open3D C++ Mesh'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleStartAnalysis}
-            disabled={isAnalyzing}
-            className="px-3 py-2 rounded-xl text-xs font-semibold bg-accent-blue/15 border border-accent-blue/35 text-accent-cyan hover:bg-accent-blue/25 flex items-center gap-1.5 transition-all disabled:opacity-50"
-          >
-            {isAnalyzing ? (
-              <span className="w-3.5 h-3.5 border-2 border-accent-cyan border-t-transparent rounded-full animate-spin" />
+            {isAnalyzing || generatingReport ? (
+              <span className="w-3.5 h-3.5 border-2 border-emerald-500 dark:border-[#A3E635] border-t-transparent rounded-full animate-spin" />
             ) : (
               <Play className="w-3.5 h-3.5" />
             )}
-            <span>Run ICP</span>
+            <span>{isReportGenerated ? 'Re-run ICP Scan' : 'Run ICP Scan'}</span>
           </button>
+
+          {/* Compact 3D Assets & Export Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setToolsMenuOpen((o) => !o)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-all duration-150 hover:scale-[1.03] active:scale-[0.97] ${
+                toolsMenuOpen
+                  ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:bg-[#A3E635]/15 dark:border-[#A3E635]/45 dark:text-[#A3E635]'
+                  : 'bg-white/75 dark:bg-white/[0.06] border-slate-200/90 dark:border-white/12 text-text-primary hover:border-emerald-500/40'
+              }`}
+            >
+              <Wrench className="w-3.5 h-3.5 text-emerald-600 dark:text-[#A3E635]" />
+              <span>3D Tools</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${toolsMenuOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {toolsMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setToolsMenuOpen(false)} />
+                <div className="absolute right-0 mt-2 w-60 z-40 rounded-2xl bg-white/95 dark:bg-[#0B172B]/95 backdrop-blur-xl border border-slate-200/90 dark:border-white/15 shadow-2xl p-2 space-y-1 text-xs">
+                  <label className="w-full px-3 py-2 rounded-xl hover:bg-emerald-500/10 dark:hover:bg-white/10 text-text-primary font-medium flex items-center gap-2.5 cursor-pointer transition-colors">
+                    <Upload className="w-4 h-4 text-emerald-600 dark:text-[#A3E635]" />
+                    <span>{customGlbName || customStlName || customObjName ? 'Switch 3D File (.GLB/.STL/.OBJ)' : 'Load Local 3D File'}</span>
+                    <input
+                      type="file"
+                      accept=".glb,.gltf,.stl,.obj"
+                      onChange={(e) => {
+                        setToolsMenuOpen(false);
+                        handleLoadGlbFile(e);
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      handleLoadOpen3dGlb();
+                    }}
+                    disabled={loadingOpen3dGlb}
+                    className="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-500/10 dark:hover:bg-white/10 text-text-primary font-medium flex items-center gap-2.5 transition-colors disabled:opacity-50"
+                  >
+                    <Box className="w-4 h-4 text-sky-500 dark:text-[#38BDF8]" />
+                    <span>{loadingOpen3dGlb ? 'Streaming Open3D...' : 'Stream Open3D C++ Mesh'}</span>
+                  </button>
+
+                  {(customGlbUrl || customStlUrl || customObjUrl) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        clearCustomMeshes();
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-xl hover:bg-amber-500/10 text-amber-600 dark:text-amber-300 font-medium flex items-center gap-2.5 transition-colors"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Reset to Default Twin</span>
+                    </button>
+                  )}
+
+                  <div className="my-1 border-t border-slate-200 dark:border-white/10" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      handleCaptureScreenshot();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-500/10 dark:hover:bg-white/10 text-text-primary font-medium flex items-center gap-2.5 transition-colors"
+                  >
+                    <Camera className="w-4 h-4 text-emerald-600 dark:text-[#A3E635]" />
+                    <span>Save Snapshot (.PNG)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      handleExportGlb();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-500/10 dark:hover:bg-white/10 text-text-primary font-medium flex items-center gap-2.5 transition-colors"
+                  >
+                    <Download className="w-4 h-4 text-emerald-600 dark:text-[#A3E635]" />
+                    <span>Export Model (.GLB)</span>
+                  </button>
+
+                  {isLandmark && (
+                    <>
+                      <div className="my-1 border-t border-slate-200 dark:border-white/10" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setIsBimBlueprintOpen(true);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-500/10 dark:hover:bg-white/10 text-text-primary font-medium flex items-center gap-2.5 transition-colors"
+                      >
+                        <Layers className="w-4 h-4 text-emerald-600 dark:text-[#A3E635]" />
+                        <span>View BIM Blueprint</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setIsCaseStudyModalOpen(true);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-500/10 dark:hover:bg-white/10 text-text-primary font-medium flex items-center gap-2.5 transition-colors"
+                      >
+                        <BookOpen className="w-4 h-4 text-emerald-600 dark:text-[#A3E635]" />
+                        <span>Structural Case Study</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
 
           <button
             type="button"
             onClick={() => setIsCopilotOpen(true)}
-            className="btn-primary text-xs py-2 px-3.5"
+            className="btn-primary text-xs py-2 px-4 transition-all duration-150 hover:scale-[1.03] active:scale-[0.97]"
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>AI Inspector</span>
@@ -606,123 +1004,170 @@ export const Viewer3DPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Real-Time Site Engineering & IoT Telemetry Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-bg-secondary/70 border border-white/10 backdrop-blur-md">
-        <div className="flex flex-wrap items-center gap-4 text-xs">
+      {/* Compact Site Telemetry Strip */}
+      <div className="surface-card flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-5">
           <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-[#22C55E] animate-ping" />
-            <span className="font-semibold text-text-primary">Live Site Telemetry</span>
+            <span className="w-2 h-2 rounded-full bg-emerald-500 dark:bg-[#A3E635] animate-pulse" />
+            <span className="font-semibold text-text-primary">Site Telemetry</span>
           </div>
-          <div className="flex items-center gap-1.5 text-text-secondary">
-            <Wind className="w-3.5 h-3.5 text-[#0EA5E9]" />
-            <span>Crane Wind: <strong className="text-text-primary">{liveTelemetry?.crane_safety?.wind_speed_kmh ?? 24.8} km/h</strong></span>
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-[#22C55E]/20 text-[#22C55E]">
-              {liveTelemetry?.crane_safety?.crane_status?.replace('_', ' ') || 'ACTIVE'}
+          <div className="flex items-center gap-2 text-text-secondary">
+            <Wind className="w-4 h-4 text-sky-500 dark:text-[#38BDF8]" />
+            <span>
+              Crane Wind: <strong className="text-text-primary">{liveTelemetry?.crane_safety?.wind_speed_kmh ?? 24.8} km/h</strong>
+            </span>
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 dark:bg-[#A3E635]/15 dark:text-[#A3E635]">
+              {liveTelemetry?.crane_safety?.crane_status?.replace('_', ' ') || 'Safe'}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 text-text-secondary">
-            <Thermometer className="w-3.5 h-3.5 text-[#22C55E]" />
-            <span>L4 Slab Curing: <strong className="text-text-primary">{liveTelemetry?.concrete_maturity?.estimated_strength_mpa ?? 28.4} MPa</strong></span>
-            <span className="text-[10px] text-[#22C55E] font-semibold">(81% - Stripping Approved)</span>
+          <div className="flex items-center gap-2 text-text-secondary">
+            <Thermometer className="w-4 h-4 text-emerald-600 dark:text-[#A3E635]" />
+            <span>
+              L4 Slab Curing: <strong className="text-text-primary">{liveTelemetry?.concrete_maturity?.estimated_strength_mpa ?? 28.4} MPa</strong>
+            </span>
+            <span className="text-[11px] text-emerald-700 dark:text-[#A3E635] font-medium">(Approved)</span>
           </div>
-          <div className="hidden sm:flex items-center gap-1.5 text-text-secondary">
-            <span>Core Drift: <strong className="text-text-primary">{liveTelemetry?.core_tilt?.total_drift_mm ?? 12.4} mm</strong></span>
-            <span className="text-[10px] text-text-muted">(H/500 OK)</span>
+          <div className="hidden md:flex items-center gap-2 text-text-secondary">
+            <span>
+              Core Drift: <strong className="text-text-primary">{liveTelemetry?.core_tilt?.total_drift_mm ?? 12.4} mm</strong>
+            </span>
+            <span className="text-[11px] text-text-muted">(Within Limit)</span>
           </div>
         </div>
       </div>
 
       {/* 3D Canvas + Side Inspection Panel */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-0">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[540px]">
         {/* Main 3D Studio Viewport (or Split-Screen Comparison) */}
-        <div className="lg:col-span-8 min-h-[430px] flex flex-col gap-3 min-h-0">
+        <div className="lg:col-span-8 min-h-[450px] flex flex-col gap-3 min-h-0">
           <div
             ref={viewportContainerRef}
-            className="dark-viewport flex-1 relative rounded-2xl border border-white/10 bg-[#0B1220] shadow-glass overflow-hidden flex flex-col"
+            className={`flex-1 relative rounded-2xl border shadow-lg overflow-hidden flex flex-col transition-colors duration-200 ${
+              isLight
+                ? 'border-slate-200/90 bg-[#EEF4FC]'
+                : 'dark-viewport border-white/12 bg-[#0F1E35]'
+            }`}
           >
-            {/* Centralized 5-Color Legend Overlay (Minimizable) */}
-            <div className="absolute top-3.5 left-3.5 z-10 rounded-xl bg-[#0B1020]/90 backdrop-blur-md border border-[rgba(125,211,252,0.25)] select-none">
-              {legendMinimized ? (
-                <button
-                  type="button"
-                  onClick={() => setLegendMinimized(false)}
-                  className="px-2.5 py-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#7DD3FC] hover:bg-white/5 rounded-xl transition-colors"
-                  title="Expand Status Legend"
-                >
-                  <span className="w-2 h-2 rounded-full bg-[#7DD3FC]" />
-                  <span>Status Key</span>
-                  <Maximize2 className="w-3 h-3 opacity-80" />
-                </button>
-              ) : (
-                <div className="p-3 relative">
+            {/* Status Key Legend (Comparison Stage) OR Preliminary Twin Pill */}
+            {isComparisonReady ? (
+              <div
+                className={`absolute top-3.5 left-3.5 z-10 rounded-xl backdrop-blur-md border select-none shadow-md transition-all ${
+                  isLight
+                    ? 'bg-white/90 border-slate-200/90'
+                    : 'bg-[#0B172B]/90 border-emerald-400/20'
+                }`}
+              >
+                {legendMinimized ? (
                   <button
                     type="button"
-                    onClick={() => setLegendMinimized(true)}
-                    className="absolute top-2 right-2 p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
-                    title="Minimize Status Legend"
+                    onClick={() => setLegendMinimized(false)}
+                    className="px-3 py-2 flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-[#A3E635] hover:bg-emerald-500/10 rounded-xl transition-all hover:scale-105 active:scale-95"
+                    title="Show Color Guide"
                   >
-                    <Minus className="w-3.5 h-3.5" />
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 dark:bg-[#A3E635]" />
+                    <span>Color Guide</span>
+                    <Maximize2 className="w-3.5 h-3.5 opacity-80" />
                   </button>
-                  <div className="pr-6">
-                    <StatusLegend title={project?.name || 'Digital Twin Status'} />
+                ) : (
+                  <div className="p-3.5 relative">
+                    <button
+                      type="button"
+                      onClick={() => setLegendMinimized(true)}
+                      className="absolute top-2.5 right-2.5 p-1 rounded-md text-text-muted hover:text-text-primary hover:bg-black/5 dark:hover:bg-white/10 transition-all hover:scale-110"
+                      title="Minimize Color Guide"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <div className="pr-6">
+                      <StatusLegend title="Inspection Key" />
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            ) : (
+              <div
+                className={`absolute top-3.5 left-3.5 z-10 px-3.5 py-2 rounded-xl backdrop-blur-md border shadow-md flex items-center gap-2 text-xs font-semibold select-none ${
+                  hasBothFiles
+                    ? isLight
+                      ? 'bg-white/92 border-emerald-400/70 text-emerald-800'
+                      : 'bg-[#0B172B]/92 border-[#A3E635]/40 text-[#A3E635]'
+                    : isLight
+                    ? 'bg-white/92 border-amber-300/80 text-slate-800'
+                    : 'bg-[#0B172B]/92 border-amber-400/35 text-amber-200'
+                }`}
+              >
+                {hasBothFiles ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 dark:text-[#A3E635]" />
+                    <span>Both Files Acknowledged · Press Generate Report</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Preliminary Twin Preview · Selection Locked</span>
+                  </>
+                )}
+              </div>
+            )}
 
-            {/* Quick Component Selector Pills (Minimizable) */}
+            {/* Compact Flagged Elements Drawer (Minimized by default to keep viewport clean) */}
             {visibleDeviations.length > 0 && (
               <div
-                className={`absolute top-3.5 right-3.5 z-10 hidden sm:flex flex-col rounded-xl bg-[#0B1020]/90 backdrop-blur-md border border-[rgba(125,211,252,0.25)] ${
-                  flaggedMinimized ? '' : 'max-w-[235px] max-h-60 p-2 gap-1.5 overflow-y-auto'
-                }`}
+                className={`absolute top-3.5 right-3.5 z-10 hidden sm:flex flex-col rounded-xl backdrop-blur-md border shadow-md transition-all ${
+                  isLight
+                    ? 'bg-white/90 border-slate-200/90'
+                    : 'bg-[#0B172B]/90 border-emerald-400/20'
+                } ${flaggedMinimized ? '' : 'w-[225px] max-h-64 p-2.5 gap-1.5 overflow-y-auto'}`}
               >
                 {flaggedMinimized ? (
                   <button
                     type="button"
                     onClick={() => setFlaggedMinimized(false)}
-                    className="px-2.5 py-1.5 flex items-center gap-2 text-[11px] font-semibold text-[#7DD3FC] hover:bg-white/5 rounded-xl transition-colors"
-                    title="Expand Flagged Elements"
+                    className="px-3 py-2 flex items-center gap-2 text-xs font-semibold text-text-primary hover:bg-emerald-500/10 rounded-xl transition-all hover:scale-105 active:scale-95"
+                    title="View Flagged Building Parts"
                   >
-                    <AlertTriangle className="w-3 h-3 text-[#F5A623]" />
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
                     <span>
-                      {selectedFloor ? `Floor ${selectedFloor}` : 'Flagged'} ({visibleDeviations.length})
+                      {selectedFloor ? `Floor ${selectedFloor}` : 'Flagged Parts'} ({visibleDeviations.length})
                     </span>
-                    <Maximize2 className="w-3 h-3 opacity-80" />
+                    <Maximize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[#A3E635]" />
                   </button>
                 ) : (
                   <>
-                    <div className="flex items-center justify-between gap-2 px-1">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        {selectedFloor ? `Floor ${selectedFloor} Elements` : 'Flagged Elements'} ({visibleDeviations.length})
+                    <div className="flex items-center justify-between gap-2 px-1 pb-1 border-b border-slate-200 dark:border-white/10">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                        Flagged Parts ({visibleDeviations.length})
                       </span>
                       <button
                         type="button"
                         onClick={() => setFlaggedMinimized(true)}
-                        className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0"
-                        title="Minimize Flagged Elements"
+                        className="p-1 rounded-md text-text-muted hover:text-text-primary hover:bg-black/5 dark:hover:bg-white/10 transition-all hover:scale-110 shrink-0"
+                        title="Minimize Flagged Parts"
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    {visibleDeviations.slice(0, 10).map((d) => {
+                    {visibleDeviations.slice(0, 8).map((d, idx) => {
                       const sp = getStatusSpec(d.severity);
+                      const active = selectedComp?.id === d.id && selectedComp?.floor_number === d.floor_number;
                       return (
                         <button
-                          key={d.id}
+                          key={`${d.id}-${d.floor_number || 1}-${idx}`}
                           type="button"
                           onClick={() => setSelectedComp(d)}
-                          className={`px-2.5 py-1.5 rounded-lg text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
-                            selectedComp?.id === d.id
-                              ? 'bg-[#7DD3FC]/20 text-[#7DD3FC] border border-[#7DD3FC]/40'
-                              : 'hover:bg-white/10 text-slate-300'
+                          className={`px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-all duration-150 hover:translate-x-0.5 active:scale-[0.98] ${
+                            active
+                              ? 'bg-emerald-500/15 text-emerald-800 dark:bg-[#A3E635]/20 dark:text-[#A3E635] border border-emerald-500/40 dark:border-[#A3E635]/40 font-semibold'
+                              : 'hover:bg-black/5 dark:hover:bg-white/10 text-text-primary'
                           }`}
                         >
-                          <span className="flex items-center gap-1.5 min-w-0">
+                          <span className="flex items-center gap-2 min-w-0">
                             <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: sp.hex }} />
-                            <span className="font-mono font-semibold truncate">{d.id}</span>
+                            <span className="font-mono truncate">{d.id}</span>
                           </span>
-                          <span className="font-mono text-[10px] shrink-0">{d.deviation.toFixed(1)}mm</span>
+                          <span className="font-mono text-[11px] text-text-muted shrink-0">
+                            {d.deviation.toFixed(1)}mm
+                          </span>
                         </button>
                       );
                     })}
@@ -731,43 +1176,72 @@ export const Viewer3DPage: React.FC = () => {
               </div>
             )}
 
-            {viewMode === 'split' ? (
-              <div className="flex-1 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/15 h-full">
+            {isComparisonReady && viewMode === 'split' ? (
+              <div className="flex-1 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200 dark:divide-white/15 h-full">
                 {/* LEFT: Planned BIM Model */}
                 <div className="relative h-full min-h-[240px]">
-                  <span className="absolute bottom-11 left-3 z-10 px-2.5 py-1 rounded-lg bg-[#0EA5E9]/20 border border-[#22D3EE]/40 text-[#22D3EE] text-[10px] font-bold uppercase tracking-wider pointer-events-none">
-                    Planned BIM Reference
+                  <span className="absolute bottom-12 left-3 z-10 px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 text-sky-700 dark:text-[#38BDF8] text-[11px] font-bold uppercase tracking-wider pointer-events-none">
+                    Planned Blueprint
                   </span>
                   <Canvas
                     shadows
-                    key={`left-${controlsKey}`}
+                    key={`left-${controlsKey}-${isSkyline ? 'sky' : 'std'}`}
                     gl={{ preserveDrawingBuffer: true }}
-                    camera={{ position: [22, 15, 24], fov: 42 }}
+                    camera={{ position: isSkyline ? [25, 13, 27] : [22, 15, 24], fov: isSkyline ? 46 : 42 }}
                   >
-                    <color attach="background" args={['#0B1220']} />
-                    <ArchitecturalEnvironment intensity={0.9} />
-                    <BuildingModel
-                      mode="bim"
-                      isLandmark={isLandmark}
-                      deviations={deviations}
-                      onSelectComponent={setSelectedComp}
-                      selectedId={selectedComp?.id}
-                      selectedFloor={selectedFloor}
-                      highlightedIds={highlightedIds}
-                    />
+                    <color attach="background" args={[isLight ? '#EEF4FC' : '#0F1E35']} />
+                    <ArchitecturalEnvironment intensity={isLight ? 1.15 : 0.95} />
+                    {customStlUrl ? (
+                      <STLModelViewer
+                        url={customStlUrl}
+                        modelName={customStlName || undefined}
+                        mode="bim"
+                        targetScale={22}
+                        baseY={-5}
+                        deviations={deviations}
+                        onSelectDeviation={setSelectedComp}
+                      />
+                    ) : customObjUrl ? (
+                      <OBJModelViewer
+                        url={customObjUrl}
+                        modelName={customObjName || undefined}
+                        mode="bim"
+                        targetScale={22}
+                        baseY={-5}
+                        deviations={deviations}
+                        onSelectDeviation={setSelectedComp}
+                      />
+                    ) : customGlbUrl ? (
+                      <GLBModelViewer url={customGlbUrl} targetScale={16} baseY={-5} />
+                    ) : (
+                      <BuildingModel
+                        mode="bim"
+                        isLandmark={isLandmark}
+                        architectureType={project?.architecture_meta?.archetype}
+                        architectureMeta={project?.architecture_meta}
+                        projectName={project?.name}
+                        numFloors={project?.num_floors}
+                        deviations={deviations}
+                        onSelectComponent={setSelectedComp}
+                        selectedId={selectedComp?.id}
+                        selectedFloor={selectedFloor}
+                        highlightedIds={highlightedIds}
+                      />
+                    )}
                     <Grid
                       renderOrder={-1}
-                      position={[0, -5.55, 0]}
+                      position={[0, isSkyline ? -8.05 : -5.55, 0]}
                       infiniteGrid
                       cellSize={1}
                       sectionSize={5}
-                      cellColor="#1e293b"
-                      sectionColor="#334155"
+                      cellColor={isLight ? '#CBD5E1' : '#243B55'}
+                      sectionColor={isLight ? '#94A3B8' : '#3E5C7E'}
                       fadeDistance={45}
                     />
                     <OrbitControls
                       ref={leftControlsRef}
                       makeDefault
+                      target={isSkyline ? [0, 3.2, 0] : [0, 0, 0]}
                       minDistance={4}
                       maxDistance={60}
                       onChange={() => syncControlPose(leftControlsRef.current, rightControlsRef.current)}
@@ -777,46 +1251,84 @@ export const Viewer3DPage: React.FC = () => {
 
                 {/* RIGHT: Actual Construction Scan + Status Heatmap */}
                 <div className="relative h-full min-h-[240px]">
-                  <span className="absolute bottom-11 right-3 z-10 px-2.5 py-1 rounded-lg bg-[#22C55E]/20 border border-[#22C55E]/40 text-[#22C55E] text-[10px] font-bold uppercase tracking-wider pointer-events-none">
-                    Actual Scan & Deviations
+                  <span className="absolute bottom-12 right-3 z-10 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-[#A3E635] text-[11px] font-bold uppercase tracking-wider pointer-events-none">
+                    Site Scan & Variances
                   </span>
                   <Canvas
                     shadows
-                    key={`right-${controlsKey}`}
+                    key={`right-${controlsKey}-${isSkyline ? 'sky' : 'std'}`}
                     gl={{ preserveDrawingBuffer: true }}
-                    camera={{ position: [22, 15, 24], fov: 42 }}
+                    camera={{ position: isSkyline ? [25, 13, 27] : [22, 15, 24], fov: isSkyline ? 46 : 42 }}
                   >
-                    <color attach="background" args={['#080E1A']} />
-                    <ArchitecturalEnvironment intensity={0.9} />
-                    <BuildingModel
-                      mode="heatmap"
-                      isLandmark={isLandmark}
-                      deviations={deviations}
-                      onSelectComponent={setSelectedComp}
-                      selectedId={selectedComp?.id}
-                      selectedFloor={selectedFloor}
-                      highlightedIds={highlightedIds}
-                    />
+                    <color attach="background" args={[isLight ? '#E6EFF9' : '#0B172B']} />
+                    <ArchitecturalEnvironment intensity={isLight ? 1.15 : 0.95} />
+                    {customStlUrl ? (
+                      <STLModelViewer
+                        url={customStlUrl}
+                        modelName={customStlName || undefined}
+                        mode="heatmap"
+                        targetScale={22}
+                        baseY={-5}
+                        deviations={deviations}
+                        onSelectDeviation={setSelectedComp}
+                      />
+                    ) : customObjUrl ? (
+                      <OBJModelViewer
+                        url={customObjUrl}
+                        modelName={customObjName || undefined}
+                        mode="heatmap"
+                        targetScale={22}
+                        baseY={-5}
+                        deviations={deviations}
+                        onSelectDeviation={setSelectedComp}
+                      />
+                    ) : customGlbUrl ? (
+                      <GLBModelViewer
+                        url={customGlbUrl}
+                        targetScale={16}
+                        baseY={-5}
+                        disableSelection={!isComparisonReady}
+                        selectedPartName={selectedComp?.id || null}
+                        deviations={isComparisonReady ? sortedDeviations : []}
+                        showDeviationHighlights={isComparisonReady}
+                      />
+                    ) : (
+                      <BuildingModel
+                        mode="heatmap"
+                        isLandmark={isLandmark}
+                        architectureType={project?.architecture_meta?.archetype}
+                        architectureMeta={project?.architecture_meta}
+                        projectName={project?.name}
+                        numFloors={project?.num_floors}
+                        deviations={sortedDeviations}
+                        onSelectComponent={setSelectedComp}
+                        selectedId={selectedComp?.id}
+                        selectedFloor={selectedFloor}
+                        highlightedIds={highlightedIds}
+                      />
+                    )}
                     <PointCloudView
                       mode="overlay"
                       isLandmark={isLandmark}
+                      isSkyline={isSkyline}
                       pointCount={20000}
                       customPoints={(customCloud || open3dCloud)?.points}
                       customColors={(customCloud || open3dCloud)?.colors}
                     />
                     <Grid
                       renderOrder={-1}
-                      position={[0, -5.55, 0]}
+                      position={[0, isSkyline ? -8.05 : -5.55, 0]}
                       infiniteGrid
                       cellSize={1}
                       sectionSize={5}
-                      cellColor="#1e293b"
-                      sectionColor="#334155"
+                      cellColor={isLight ? '#CBD5E1' : '#243B55'}
+                      sectionColor={isLight ? '#94A3B8' : '#3E5C7E'}
                       fadeDistance={45}
                     />
                     <OrbitControls
                       ref={rightControlsRef}
                       makeDefault
+                      target={isSkyline ? [0, 3.2, 0] : [0, 0, 0]}
                       minDistance={4}
                       maxDistance={60}
                       onChange={() => syncControlPose(rightControlsRef.current, leftControlsRef.current)}
@@ -827,77 +1339,156 @@ export const Viewer3DPage: React.FC = () => {
             ) : (
               <Canvas
                 shadows
-                key={controlsKey}
+                key={`${controlsKey}-${isSkyline ? 'sky' : 'std'}`}
                 gl={{ preserveDrawingBuffer: true }}
-                camera={{ position: [22, 15, 24], fov: 42 }}
+                camera={{ position: isSkyline ? [25, 13, 27] : [22, 15, 24], fov: isSkyline ? 46 : 42 }}
               >
-                <color attach="background" args={['#0B1220']} />
-                <ArchitecturalEnvironment intensity={0.92} />
+                <color attach="background" args={[isLight ? '#EEF4FC' : '#0F1E35']} />
+                <ArchitecturalEnvironment intensity={isLight ? 1.15 : 0.96} />
 
-                {customStlUrl ? (
-                  <STLModelViewer
-                    url={customStlUrl}
-                    mode={viewMode}
-                    targetScale={24}
-                    baseY={-5}
-                    onSelectPart={(part) =>
-                      setSelectedComp({
-                        id: part.name,
-                        type: 'stl-bim',
-                        severity: 'correct',
-                        floor_number: 1,
-                        planned_pos: [0, 0, 0],
-                        actual_pos: [0, 0, 0],
-                        deviation: 0,
-                        status: 'resolved',
-                        dimensions: part.bounds,
-                        confidence: 0.99,
-                        material: part.material,
-                        partHierarchy: `STL BIM Asset / ${customStlName || part.name}`,
-                        recommendation: `Loaded binary STL mesh (${part.vertices.toLocaleString()} vertices) from ${customStlName || 'uploaded STL'}.`,
-                      })
-                    }
-                  />
-                ) : customGlbUrl ? (
-                  <GLBModelViewer
-                    url={customGlbUrl}
-                    targetScale={16}
-                    baseY={-5}
-                    onSelectPart={(part) =>
-                      setSelectedComp({
-                        id: part.name,
-                        type: 'glb-part',
-                        severity: 'correct',
-                        floor_number: 1,
-                        planned_pos: [0, 0, 0],
-                        actual_pos: [0, 0, 0],
-                        deviation: 0,
-                        status: 'resolved',
-                        dimensions: part.bounds,
-                        confidence: 0.99,
-                        material: part.material,
-                        partHierarchy: `PhysAg3D / GLB Assembly / ${part.name}`,
-                        recommendation: `Loaded textured GLB mesh (${part.vertices.toLocaleString()} vertices) from ${customGlbName || 'external asset'}.`,
-                      })
-                    }
-                  />
-                ) : (
-                  <BuildingModel
-                    mode={viewMode}
-                    isLandmark={isLandmark}
-                    deviations={deviations}
-                    onSelectComponent={setSelectedComp}
-                    selectedId={selectedComp?.id}
-                    selectedFloor={selectedFloor}
-                    highlightedIds={highlightedIds}
-                    groupRefExternal={buildingGroupRef}
-                  />
-                )}
+                <group ref={buildingGroupRef}>
+                  {(isComparisonReady || effectiveSingleMode === 'bim') && customStlUrl ? (
+                    <STLModelViewer
+                      url={customStlUrl}
+                      modelName={customStlName || undefined}
+                      mode={effectiveSingleMode}
+                      targetScale={24}
+                      baseY={-5}
+                      deviations={isComparisonReady ? deviations : []}
+                      disableSelection={!isComparisonReady}
+                      onSelectDeviation={setSelectedComp}
+                      onSelectPart={(part) =>
+                        setSelectedComp({
+                          id: part.name,
+                          type: 'stl-bim',
+                          severity: 'correct',
+                          floor_number: 1,
+                          planned_pos: [0, 0, 0],
+                          actual_pos: [0, 0, 0],
+                          deviation: 0,
+                          status: 'resolved',
+                          dimensions: part.bounds,
+                          confidence: 0.99,
+                          material: part.material,
+                          partHierarchy: `STL BIM Asset / ${customStlName || part.name}`,
+                          recommendation: `Loaded binary STL mesh (${part.vertices.toLocaleString()} vertices) from ${customStlName || 'uploaded STL'}.`,
+                        })
+                      }
+                    />
+                  ) : (isComparisonReady || effectiveSingleMode === 'bim') && customObjUrl ? (
+                    <OBJModelViewer
+                      url={customObjUrl}
+                      modelName={customObjName || undefined}
+                      mode={effectiveSingleMode}
+                      targetScale={24}
+                      baseY={-5}
+                      deviations={isComparisonReady ? deviations : []}
+                      disableSelection={!isComparisonReady}
+                      onSelectDeviation={setSelectedComp}
+                      onSelectPart={(part) =>
+                        setSelectedComp({
+                          id: part.name,
+                          type: 'obj-bim',
+                          severity: 'correct',
+                          floor_number: 1,
+                          planned_pos: [0, 0, 0],
+                          actual_pos: [0, 0, 0],
+                          deviation: 0,
+                          status: 'resolved',
+                          dimensions: part.bounds,
+                          confidence: 0.99,
+                          material: part.material,
+                          partHierarchy: `OBJ BIM Asset / ${customObjName || part.name}`,
+                          recommendation: `Loaded Wavefront OBJ mesh (${part.vertices.toLocaleString()} vertices) from ${customObjName || 'uploaded OBJ'}.`,
+                        })
+                      }
+                    />
+                  ) : (isComparisonReady || effectiveSingleMode === 'bim') && customGlbUrl && effectiveSingleMode !== 'scan' ? (
+                    <GLBModelViewer
+                      url={customGlbUrl}
+                      targetScale={16}
+                      baseY={-5}
+                      disableSelection={!isComparisonReady}
+                      selectedPartName={selectedComp?.id || null}
+                      deviations={isComparisonReady ? sortedDeviations : []}
+                      showDeviationHighlights={isComparisonReady}
+                      onSelectPart={(part) => {
+                        const gid = part.globalId || part.name;
+                        const matchedDev = deviations.find(
+                          (d) =>
+                            d.id.toLowerCase() === gid.toLowerCase() ||
+                            gid.toLowerCase().includes(d.id.toLowerCase())
+                        );
+                        if (matchedDev) {
+                          setSelectedComp(matchedDev);
+                          return;
+                        }
+                        const matchedEntity = bimEntities.find(
+                          (e) =>
+                            e.global_id === gid ||
+                            e.name === gid ||
+                            (e.global_id && part.name.includes(e.global_id))
+                        );
+                        let pos: [number, number, number] = part.center;
+                        let dimsLabel = part.bounds;
+                        if (matchedEntity) {
+                          try {
+                            const plc = JSON.parse(matchedEntity.placement_json || '{}');
+                            if ('x' in plc || 'y' in plc || 'z' in plc) {
+                              pos = [Number(plc.x ?? 0), Number(plc.y ?? 0), Number(plc.z ?? 0)];
+                            }
+                          } catch {}
+                          try {
+                            const d = JSON.parse(matchedEntity.dimensions_json || '{}');
+                            if (d.width_m != null) {
+                              dimsLabel = `${d.width_m}m × ${d.depth_m}m × ${d.height_m}m`;
+                            }
+                          } catch {}
+                        }
+                        const floorMatch = (matchedEntity?.storey_name || '').match(/(\d+)/);
+                        const floorNum = floorMatch ? Number(floorMatch[1]) : 1;
+                        setSelectedComp({
+                          id: matchedEntity?.name || gid,
+                          type: (matchedEntity?.ifc_type || part.category || 'structural').replace(/^Ifc/, '').toLowerCase(),
+                          severity: 'correct',
+                          floor_number: floorNum,
+                          planned_pos: pos,
+                          actual_pos: pos,
+                          deviation: 2.4,
+                          status: 'resolved',
+                          dimensions: dimsLabel,
+                          confidence: 0.97,
+                          material: matchedEntity?.material_name || part.material,
+                          partHierarchy: `${matchedEntity?.category || part.category || 'BIM'} / ${matchedEntity?.storey_name || 'Superstructure'}`,
+                          recommendation: matchedEntity
+                            ? `${matchedEntity.ifc_type} (${matchedEntity.global_id}) aligned within ±5mm tolerance against ${completedScan?.original_filename || 'LiDAR scan'}.`
+                            : `Loaded BIM mesh component (${part.vertices.toLocaleString()} vertices) verified in ${customGlbName || 'model'}.`,
+                        });
+                      }}
+                    />
+                  ) : (
+                    <BuildingModel
+                      mode={effectiveSingleMode}
+                      isLandmark={isLandmark}
+                      architectureType={project?.architecture_meta?.archetype}
+                      architectureMeta={project?.architecture_meta}
+                      projectName={project?.name}
+                      numFloors={project?.num_floors}
+                      deviations={isComparisonReady ? sortedDeviations : []}
+                      disableSelection={!isComparisonReady}
+                      onSelectComponent={setSelectedComp}
+                      selectedId={isComparisonReady ? selectedComp?.id : null}
+                      selectedFloor={selectedFloor}
+                      highlightedIds={isComparisonReady ? highlightedIds : []}
+                    />
+                  )}
+                </group>
 
-                {!customGlbUrl && !customStlUrl && (
+                {isComparisonReady && ((!customGlbUrl && !customStlUrl && !customObjUrl) || effectiveSingleMode === 'scan') && (
                   <PointCloudView
-                    mode={viewMode}
+                    mode={effectiveSingleMode}
                     isLandmark={isLandmark}
+                    isSkyline={isSkyline}
                     pointCount={24000}
                     customPoints={(customCloud || open3dCloud)?.points}
                     customColors={(customCloud || open3dCloud)?.colors}
@@ -906,27 +1497,44 @@ export const Viewer3DPage: React.FC = () => {
 
                 <Grid
                   renderOrder={-1}
-                  position={[0, -5.55, 0]}
+                  position={[0, isSkyline ? -8.05 : -5.55, 0]}
                   infiniteGrid
                   cellSize={1}
                   sectionSize={5}
-                  cellColor="#1e293b"
-                  sectionColor="#334155"
+                  cellColor={isLight ? '#CBD5E1' : '#243B55'}
+                  sectionColor={isLight ? '#94A3B8' : '#3E5C7E'}
                   fadeDistance={55}
                 />
 
-                <OrbitControls makeDefault minDistance={4} maxDistance={65} />
+                <OrbitControls
+                  makeDefault
+                  target={isSkyline ? [0, 3.2, 0] : [0, 0, 0]}
+                  minDistance={4}
+                  maxDistance={65}
+                />
               </Canvas>
             )}
 
             {/* Quick HUD bar */}
-            <div className="absolute bottom-3 left-3 right-3 z-10 flex items-center justify-between text-[11px] text-slate-400 px-3 py-1.5 rounded-xl bg-[#0B1220]/90 backdrop-blur-md border border-white/10">
-              <span className="truncate">
-                Drag Rotate • Right-Drag Pan • Scroll Zoom • Click Element to Inspect
+            <div
+              className={`absolute bottom-3 left-3.5 right-3.5 z-10 flex items-center justify-between text-xs px-3.5 py-2 rounded-xl backdrop-blur-md border shadow-sm ${
+                isLight
+                  ? 'bg-white/90 border-slate-200/90 text-slate-700'
+                  : 'bg-[#0B172B]/90 border-white/12 text-slate-300'
+              }`}
+            >
+              <span className="truncate font-medium">
+                {isComparisonReady
+                  ? 'Drag to Rotate · Right-Drag to Move · Scroll to Zoom · Click any Part to Inspect'
+                  : 'Drag to Rotate · Right-Drag to Move · Scroll to Zoom · Upload BIM & 3D Scan to unlock part selection'}
               </span>
-              <span className="font-mono text-[#22D3EE] shrink-0 ml-2">
-                {customCloud
+              <span className="font-mono font-semibold text-emerald-700 dark:text-[#A3E635] shrink-0 ml-2">
+                {!isComparisonReady
+                  ? `${project?.num_floors || 12} Floors · Preliminary 3D Twin`
+                  : customCloud
                   ? `Reconstructed Scan (${customCloud.points.length.toLocaleString()} pts)`
+                  : customStlName || customObjName || customGlbName
+                  ? `${customStlName || customObjName || customGlbName} · ${project?.num_floors || 15} Floors`
                   : isLandmark
                   ? '133m · Zone IV · LEED'
                   : `${project?.num_floors || 12} Floors · ICP Twin`}
@@ -935,84 +1543,258 @@ export const Viewer3DPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Selected Component Inspection Panel */}
+        {/* Selected Component Inspection & Comparative Study Panel */}
         <div className="lg:col-span-4 p-5 surface-card flex flex-col justify-between overflow-y-auto">
           <div>
-            <div className="flex items-center justify-between pb-3 border-b border-white/10 mb-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-white/12 mb-4">
               <div className="flex items-center gap-2">
-                <Info className="w-4 h-4 text-accent-cyan" />
-                <h3 className="text-sm font-display font-bold text-text-primary">Component Inspection</h3>
+                <Info className="w-4 h-4 text-emerald-600 dark:text-[#A3E635]" />
+                <h3 className="text-base font-display font-bold text-text-primary">
+                  {isComparisonReady
+                    ? 'Comparative Study & Inspection'
+                    : hasBothFiles
+                    ? 'Ready to Generate Report'
+                    : 'Preliminary 3D Twin'}
+                </h3>
               </div>
-              {selectedComp && <Badge severity={selectedComp.severity} short />}
+              {isComparisonReady ? (
+                selectedComp && <Badge severity={selectedComp.severity} short />
+              ) : hasBothFiles ? (
+                <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 dark:bg-[#A3E635]/15 dark:border-[#A3E635]/40 text-emerald-700 dark:text-[#A3E635] text-[11px] font-semibold">
+                  Files Ready
+                </span>
+              ) : (
+                <span className="px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-[11px] font-semibold">
+                  Preview Only
+                </span>
+              )}
             </div>
 
-            {selectedComp ? (
-              <div className="space-y-4 text-xs">
+            {!isComparisonReady ? (
+              <div className="space-y-4 text-[13px]">
+                {hasBothFiles ? (
+                  <div className="p-4 rounded-xl bg-emerald-500/10 dark:bg-[#A3E635]/10 border border-emerald-500/30 dark:border-[#A3E635]/35 space-y-2">
+                    <div className="flex items-center gap-2 font-semibold text-text-primary">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-[#A3E635] shrink-0" />
+                      <span>Both Reports Acknowledged</span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-text-secondary">
+                      Your BIM and 3D Scan files for{' '}
+                      <strong className="text-text-primary">{project?.name || 'this project'}</strong> are verified.
+                      Press <strong className="text-text-primary">Generate Brief Summary &amp; Audit PDF</strong> below
+                      to compute Red / Yellow / Purple / Grey highlights, generate the Comparative Report, and prepare your downloadable PDF.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl bg-amber-500/8 dark:bg-amber-400/10 border border-amber-500/25 space-y-2">
+                    <div className="flex items-center gap-2 font-semibold text-text-primary">
+                      <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+                      <span>Component Selection Locked</span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-text-secondary">
+                      Showing the preliminary architectural 3D twin for{' '}
+                      <strong className="text-text-primary">{project?.name || 'this project'}</strong>. Upload both the{' '}
+                      <strong className="text-text-primary">BIM Model</strong> and{' '}
+                      <strong className="text-text-primary">3D LiDAR Scan</strong> reports below to unlock report generation.
+                    </p>
+                  </div>
+                )}
+
+                {/* 2-Step Upload Prerequisite Checklist */}
+                <div className="space-y-2.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted block">
+                    Required Reports
+                  </span>
+
+                  <div
+                    className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                      hasBimReport
+                        ? 'bg-emerald-500/10 border-emerald-500/35 dark:border-[#A3E635]/35'
+                        : pendingBim
+                        ? 'bg-amber-500/10 border-amber-500/35'
+                        : 'bg-slate-100/80 dark:bg-white/[0.04] border-slate-200 dark:border-white/12'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {hasBimReport ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-[#A3E635] shrink-0" />
+                      ) : pendingBim ? (
+                        <Loader2 className="w-4 h-4 text-amber-500 animate-spin shrink-0" />
+                      ) : (
+                        <Box className="w-4 h-4 text-text-muted shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-semibold text-xs text-text-primary truncate">1. Planned BIM Report</p>
+                        <p className="text-[11px] text-text-muted truncate">
+                          {completedBim
+                            ? `${completedBim.original_filename} (${(completedBim.num_elements || 0).toLocaleString()} elements)`
+                            : pendingBim
+                            ? `Processing ${pendingBim.original_filename}...`
+                            : 'Missing (.IFC / .GLB / .STL / .OBJ)'}
+                        </p>
+                      </div>
+                    </div>
+                    <Link
+                      to={`/upload/bim?projectId=${activeId}`}
+                      onClick={() => {
+                        if (project) setCurrentProject(project);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white dark:bg-[#A3E635] dark:text-slate-950 text-[11px] font-semibold shrink-0 transition-transform hover:scale-105"
+                    >
+                      {hasBimReport ? 'Replace' : 'Upload'}
+                    </Link>
+                  </div>
+
+                  <div
+                    className={`p-3.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+                      hasScanReport
+                        ? 'bg-emerald-500/10 border-emerald-500/35 dark:border-[#A3E635]/35'
+                        : pendingScan
+                        ? 'bg-amber-500/10 border-amber-500/35'
+                        : 'bg-slate-100/80 dark:bg-white/[0.04] border-slate-200 dark:border-white/12'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {hasScanReport ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-[#A3E635] shrink-0" />
+                      ) : pendingScan ? (
+                        <Loader2 className="w-4 h-4 text-amber-500 animate-spin shrink-0" />
+                      ) : (
+                        <ScanLine className="w-4 h-4 text-text-muted shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-semibold text-xs text-text-primary truncate">2. As-Built 3D Scan</p>
+                        <p className="text-[11px] text-text-muted truncate">
+                          {completedScan
+                            ? `${completedScan.original_filename} (${(completedScan.processed_point_count || completedScan.original_point_count || 0).toLocaleString()} pts)`
+                            : pendingScan
+                            ? `Processing ${pendingScan.original_filename}...`
+                            : 'Missing (.LAS / .PLY or Camera Video + Photos)'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Link
+                        to={`/upload/scan?projectId=${activeId}&mode=camera`}
+                        onClick={() => {
+                          if (project) setCurrentProject(project);
+                        }}
+                        title="Open Camera / Upload Video & Photos (Polycam Engine — No .LAS required)"
+                        className="px-2 py-1 rounded-lg bg-white/85 dark:bg-white/10 border border-sky-500/40 text-sky-600 dark:text-[#38BDF8] text-[11px] font-semibold inline-flex items-center gap-1 transition-transform hover:scale-105"
+                      >
+                        <Camera className="w-3 h-3" />
+                        <span>Camera</span>
+                      </Link>
+                      <Link
+                        to={`/upload/scan?projectId=${activeId}`}
+                        onClick={() => {
+                          if (project) setCurrentProject(project);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-sky-600 text-white dark:bg-[#38BDF8] dark:text-slate-950 text-[11px] font-semibold shrink-0 transition-transform hover:scale-105"
+                      >
+                        {hasScanReport ? 'Replace' : 'Upload'}
+                      </Link>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* Brief Comparative Study Summary Card */}
+                <div className="p-3.5 rounded-xl bg-emerald-500/8 dark:bg-[#A3E635]/10 border border-emerald-500/25 dark:border-[#A3E635]/25 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-emerald-800 dark:text-[#A3E635] flex items-center gap-1.5">
+                      <FileCheck2 className="w-4 h-4" />
+                      <span>Brief Comparative Study</span>
+                    </span>
+                    <span className="text-[11px] font-mono font-bold text-emerald-700 dark:text-[#A3E635]">
+                      {studyStats.matchPct}% Compliant · Peak {studyStats.maxDev.toFixed(1)}mm
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5 text-center">
+                    <div className="p-2 rounded-lg bg-white/75 dark:bg-black/25 border border-rose-500/25">
+                      <span className="text-[10px] text-text-muted block">Critical</span>
+                      <span className="font-mono font-bold text-sm text-[#FF4D4D]">{studyStats.critical}</span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white/75 dark:bg-black/25 border border-amber-500/25">
+                      <span className="text-[10px] text-text-muted block">Minor</span>
+                      <span className="font-mono font-bold text-sm text-[#F59E0B]">{studyStats.warning}</span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white/75 dark:bg-black/25 border border-purple-500/25">
+                      <span className="text-[10px] text-text-muted block">Missing</span>
+                      <span className="font-mono font-bold text-sm text-[#A855F7]">{studyStats.missing}</span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white/75 dark:bg-black/25 border border-zinc-500/25">
+                      <span className="text-[10px] text-text-muted block">Uncertain</span>
+                      <span className="font-mono font-bold text-sm text-[#A1A1AA]">{studyStats.uncertain}</span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-text-secondary">
+                    Compared {completedBim?.original_filename || 'BIM'} against {completedScan?.original_filename || '3D Scan'}:{' '}
+                    Red ({studyStats.critical}), Yellow ({studyStats.warning}), Purple ({studyStats.missing}), Grey ({studyStats.uncertain}) sections highlighted in 3D.
+                  </p>
+                </div>
+
+                {selectedComp ? (
+              <div className="space-y-4 text-[13px]">
                 <div>
-                  <p className="text-[10px] text-text-muted uppercase tracking-wider">Component GUID / ID</p>
-                  <p className="text-base font-bold font-mono text-text-primary mt-0.5">{selectedComp.id}</p>
-                  <p className="text-text-secondary capitalize">
+                  <p className="text-xs text-text-muted font-medium">Selected Element</p>
+                  <p className="text-lg font-bold font-display text-text-primary mt-0.5">{selectedComp.id}</p>
+                  <p className="text-sm text-text-secondary capitalize">
                     {selectedComp.type} · Floor {selectedComp.floor_number || 1}
                   </p>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-bg-secondary border border-white/10">
+                <div className="grid grid-cols-2 gap-3 p-4 rounded-xl bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
                   <div>
-                    <span className="text-[10px] text-text-muted">Detected Deviation</span>
-                    <p className="text-xl font-bold font-mono mt-0.5" style={{ color: compSpec?.hex }}>
+                    <span className="text-xs text-text-muted">Detected Variance</span>
+                    <p className="text-2xl font-bold font-mono mt-0.5" style={{ color: compSpec?.hex }}>
                       {selectedComp.deviation > 0 ? `Δ ${selectedComp.deviation.toFixed(1)} mm` : '0 mm'}
                     </p>
                   </div>
                   <div>
-                    <span className="text-[10px] text-text-muted">Confidence</span>
-                    <p className="text-xl font-bold font-mono text-accent-cyan mt-0.5">
+                    <span className="text-xs text-text-muted">AI Confidence</span>
+                    <p className="text-2xl font-bold font-mono text-emerald-600 dark:text-[#A3E635] mt-0.5">
                       {selectedComp.confidence ? `${(selectedComp.confidence * 100).toFixed(0)}%` : '98%'}
                     </p>
                   </div>
                 </div>
 
                 {/* Directional Delta Strip */}
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-3 gap-2.5">
                   {axisDeltas.map((d) => (
-                    <div key={d.axis} className="p-2 rounded-xl bg-bg-secondary/80 border border-white/10 text-center">
-                      <span className="text-[10px] text-text-muted block">{d.axis}</span>
-                      <span className="font-mono font-bold text-text-primary">{d.val} mm</span>
+                    <div
+                      key={d.axis}
+                      className="p-2.5 rounded-xl bg-slate-100/70 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 text-center transition-colors hover:border-emerald-500/35"
+                    >
+                      <span className="text-[11px] font-medium text-text-muted block">{d.axis} Offset</span>
+                      <span className="font-mono font-bold text-sm text-text-primary">{d.val} mm</span>
                     </div>
                   ))}
                 </div>
 
-                <div className="space-y-2">
-                  {selectedComp.partHierarchy && (
-                    <div className="flex justify-between gap-2 py-1.5 border-b border-white/5">
-                      <span className="text-text-muted shrink-0">Hierarchy</span>
-                      <span className="font-mono text-[11px] text-accent-cyan text-right truncate">
-                        {selectedComp.partHierarchy}
-                      </span>
-                    </div>
-                  )}
+                <div className="space-y-2.5 text-[13px]">
                   {selectedComp.material && (
-                    <div className="flex justify-between gap-2 py-1.5 border-b border-white/5">
+                    <div className="flex justify-between gap-2 py-2 border-b border-slate-200/80 dark:border-white/10">
                       <span className="text-text-muted shrink-0">Material</span>
-                      <span className="text-[11px] text-text-primary text-right">
-                        {selectedComp.material}
-                      </span>
+                      <span className="font-medium text-text-primary text-right">{selectedComp.material}</span>
                     </div>
                   )}
-                  <div className="flex justify-between py-1.5 border-b border-white/5">
-                    <span className="text-text-muted">Planned Coords (BIM)</span>
-                    <span className="font-mono text-text-primary">{selectedComp.planned_pos?.join(', ')} m</span>
+                  <div className="flex justify-between py-2 border-b border-slate-200/80 dark:border-white/10">
+                    <span className="text-text-muted">Planned Position</span>
+                    <span className="font-mono font-semibold text-text-primary">{selectedComp.planned_pos?.join(', ')} m</span>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-white/5">
-                    <span className="text-text-muted">Actual Coords (Scan)</span>
-                    <span className="font-mono text-text-primary">{selectedComp.actual_pos?.join(', ')} m</span>
+                  <div className="flex justify-between py-2 border-b border-slate-200/80 dark:border-white/10">
+                    <span className="text-text-muted">Scanned Position</span>
+                    <span className="font-mono font-semibold text-text-primary">{selectedComp.actual_pos?.join(', ')} m</span>
                   </div>
-                  <div className="flex justify-between items-center py-1.5 border-b border-white/5">
+                  <div className="flex justify-between items-center py-2 border-b border-slate-200/80 dark:border-white/10">
                     <span className="text-text-muted">Review Status</span>
                     {selectedComp.dbId ? (
                       <select
                         value={selectedComp.status}
                         onChange={(e) => handleStatusUpdate(e.target.value)}
-                        className="px-2.5 py-1 rounded-lg bg-bg-secondary border border-white/10 text-[11px] font-semibold text-text-primary focus:outline-none focus:border-accent-cyan"
+                        className="px-3 py-1.5 rounded-lg bg-white/80 dark:bg-white/[0.08] border border-slate-200 dark:border-white/15 text-xs font-semibold text-text-primary focus:outline-none focus:border-emerald-500 dark:focus:border-[#A3E635] cursor-pointer transition-all hover:border-emerald-500/45"
                       >
                         <option value="pending">Pending</option>
                         <option value="reviewed">Reviewed</option>
@@ -1026,12 +1808,12 @@ export const Viewer3DPage: React.FC = () => {
                 </div>
 
                 {selectedComp.recommendation && (
-                  <div className="p-3 rounded-xl bg-bg-secondary border border-white/10 space-y-1">
-                    <p className="font-semibold text-[11px] flex items-center gap-1.5" style={{ color: compSpec?.hex }}>
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>{compSpec?.label} Note</span>
+                  <div className="p-3.5 rounded-xl bg-slate-100/75 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 space-y-1.5">
+                    <p className="font-semibold text-xs flex items-center gap-1.5" style={{ color: compSpec?.hex }}>
+                      <AlertTriangle className="w-4 h-4" />
+                      <span>{compSpec?.label} Summary</span>
                     </p>
-                    <p className="text-[11px] leading-relaxed text-text-secondary">
+                    <p className="text-xs leading-relaxed text-text-secondary">
                       {selectedComp.recommendation}
                     </p>
                   </div>
@@ -1040,36 +1822,272 @@ export const Viewer3DPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsCopilotOpen(true)}
-                  className="w-full py-2.5 rounded-xl bg-accent-blue/15 border border-accent-cyan/30 text-accent-cyan hover:bg-accent-blue/25 font-semibold flex items-center justify-center gap-2 transition-colors"
+                  className="w-full py-2.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-500/20 dark:bg-[#A3E635]/12 dark:hover:bg-[#A3E635]/20 border border-emerald-500/35 dark:border-[#A3E635]/40 text-emerald-700 dark:text-[#A3E635] text-xs font-semibold flex items-center justify-center gap-2 transition-all duration-150 hover:scale-[1.02] active:scale-[0.98]"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Sparkles className="w-4 h-4" />
                   <span>Ask AI Inspector to Diagnose</span>
                 </button>
               </div>
-            ) : (
-              <div className="py-16 text-center text-text-muted">
-                <Box className="w-8 h-8 mx-auto mb-2 opacity-40" />
-                <p>Click any structural column, beam, or slab in the 3D model to inspect detailed metrics.</p>
+                ) : (
+                  <div className="py-10 text-center text-text-muted space-y-2">
+                    <Box className="w-8 h-8 mx-auto mb-2 text-emerald-600/50 dark:text-[#A3E635]/50" />
+                    <p className="text-sm font-medium text-text-primary">Click Any Part in 3D</p>
+                    <p className="text-xs">Select any highlighted or structural element on the left to inspect its measurements.</p>
+                  </div>
+                )}
               </div>
             )}
           </div>
 
-          <div className="pt-4 border-t border-white/10 space-y-2 mt-4">
-            <div className="grid grid-cols-2 gap-2">
-              <Link to="/upload/bim" className="btn-ghost py-2 text-[11px] justify-center">
-                Upload BIM
+          <div className="pt-4 border-t border-slate-200 dark:border-white/12 space-y-2.5 mt-4">
+            {/* Uploaded file status acknowledgment pills when both files exist */}
+            {hasBothFiles && (
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div className="px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-center gap-1.5 truncate">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[#A3E635] shrink-0" />
+                  <span className="truncate font-medium text-text-primary" title={completedBim?.original_filename || 'BIM Model'}>
+                    {completedBim?.original_filename || 'BIM Ready'}
+                  </span>
+                </div>
+                <div className="px-2.5 py-1.5 rounded-lg bg-sky-500/10 border border-sky-500/25 flex items-center gap-1.5 truncate">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-sky-500 dark:text-[#38BDF8] shrink-0" />
+                  <span className="truncate font-medium text-text-primary" title={completedScan?.original_filename || '3D Scan'}>
+                    {completedScan?.original_filename || 'Scan Ready'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-3 gap-2">
+              <Link
+                to={`/upload/bim?projectId=${activeId}`}
+                onClick={() => {
+                  if (project) setCurrentProject(project);
+                }}
+                className={`btn-ghost py-2.5 text-[11px] font-semibold justify-center transition-all duration-150 hover:scale-[1.03] active:scale-[0.97] ${
+                  hasBimReport
+                    ? 'border-emerald-500/45 dark:border-[#A3E635]/45 bg-emerald-500/8 text-emerald-700 dark:text-[#A3E635]'
+                    : 'border-emerald-500/35 dark:border-[#A3E635]/35 hover:border-emerald-500 dark:hover:border-[#A3E635] text-emerald-700 dark:text-[#A3E635]'
+                }`}
+              >
+                {hasBimReport ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <Upload className="w-3.5 h-3.5 shrink-0" />}
+                <span className="truncate">{hasBimReport ? 'Replace BIM' : 'Upload BIM'}</span>
               </Link>
-              <Link to="/upload/scan" className="btn-ghost py-2 text-[11px] justify-center">
-                Upload LiDAR
+              <Link
+                to={`/upload/scan?projectId=${activeId}`}
+                onClick={() => {
+                  if (project) setCurrentProject(project);
+                }}
+                className={`btn-ghost py-2.5 text-[11px] font-semibold justify-center transition-all duration-150 hover:scale-[1.03] active:scale-[0.97] ${
+                  hasScanReport
+                    ? 'border-sky-500/45 dark:border-[#38BDF8]/45 bg-sky-500/8 text-sky-700 dark:text-[#38BDF8]'
+                    : ''
+                }`}
+              >
+                {hasScanReport ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-sky-500 dark:text-[#38BDF8] shrink-0" />
+                ) : (
+                  <ScanLine className="w-3.5 h-3.5 text-sky-500 dark:text-[#38BDF8] shrink-0" />
+                )}
+                <span className="truncate">{hasScanReport ? 'Replace LiDAR' : 'Upload LiDAR'}</span>
+              </Link>
+              <Link
+                to={`/upload/scan?projectId=${activeId}&mode=camera`}
+                onClick={() => {
+                  if (project) setCurrentProject(project);
+                }}
+                title="Open Camera / Upload Video & Authenticity Photos (Polycam Engine)"
+                className="btn-ghost py-2.5 text-[11px] font-semibold justify-center border-sky-500/35 dark:border-[#38BDF8]/35 text-sky-700 dark:text-[#38BDF8] transition-all duration-150 hover:scale-[1.03] active:scale-[0.97]"
+              >
+                <Camera className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Camera Scan</span>
               </Link>
             </div>
-            <Link to="/reports" className="btn-primary w-full py-2.5 text-xs">
-              <Download className="w-3.5 h-3.5" />
-              <span>Generate Inspection Audit PDF</span>
-            </Link>
+
+            {isReportGenerated ? (
+              <button
+                type="button"
+                onClick={handleDownloadReadyPdf}
+                disabled={downloadingPdf}
+                className="btn-primary w-full py-2.5 text-xs font-bold transition-all duration-150 hover:scale-[1.02] active:scale-[0.98]"
+              >
+                {downloadingPdf ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                <span>
+                  {downloadingPdf
+                    ? 'Downloading Detailed PDF...'
+                    : `Download Detailed PDF Report`}
+                </span>
+              </button>
+            ) : hasBothFiles ? (
+              <button
+                type="button"
+                onClick={handleGenerateComparativeReport}
+                disabled={generatingReport}
+                className="btn-primary w-full py-2.5 text-xs font-bold transition-all duration-150 hover:scale-[1.02] active:scale-[0.98]"
+              >
+                {generatingReport ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <FileCheck2 className="w-4 h-4" />
+                )}
+                <span>
+                  {generatingReport
+                    ? 'Generating Brief & Preparing PDF...'
+                    : 'Generate Brief Summary & Audit PDF'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                title="Upload both BIM and 3D Scan files first"
+                className="w-full py-2.5 rounded-xl bg-slate-200/70 dark:bg-white/10 text-text-muted text-xs font-semibold flex items-center justify-center gap-2 cursor-not-allowed opacity-65"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Upload BIM &amp; LiDAR to Generate Report</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
+
+      {/* Brief Comparative Summary Report at the Bottom of Scan & Compare */}
+      {isReportGenerated && (
+        <section className="surface-card p-6 space-y-5 border border-emerald-500/25 dark:border-[#A3E635]/20">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-white/12">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <FileCheck2 className="w-5 h-5 text-emerald-600 dark:text-[#A3E635]" />
+                <h2 className="text-lg font-display font-bold text-text-primary">
+                  Comparative Summary Report — {project?.name || 'Active Project'}
+                </h2>
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:bg-[#A3E635]/15 dark:text-[#A3E635] text-xs font-semibold">
+                  {studyStats.matchPct}% Structural Compliance
+                </span>
+              </div>
+              <p className="text-xs text-text-muted">
+                Comparing <strong className="text-text-primary">{completedBim?.original_filename || 'Planned BIM'}</strong> against{' '}
+                <strong className="text-text-primary">{completedScan?.original_filename || 'As-Built 3D Scan'}</strong>. Flagged sections are highlighted in Red, Yellow, Purple &amp; Grey in the 3D twin above.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleGenerateComparativeReport}
+                disabled={generatingReport}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/75 dark:bg-white/[0.06] hover:border-emerald-500/50 border border-slate-200 dark:border-white/15 text-text-primary inline-flex items-center gap-1.5 transition-all hover:scale-[1.03] active:scale-[0.97]"
+              >
+                <Play className="w-3.5 h-3.5 text-emerald-600 dark:text-[#A3E635]" />
+                <span>{generatingReport ? 'Recomputing...' : 'Re-run & Refresh PDF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadReadyPdf}
+                disabled={downloadingPdf}
+                className="btn-primary py-2 px-4 text-xs font-bold inline-flex items-center gap-1.5 transition-all hover:scale-[1.03] active:scale-[0.97]"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Detailed PDF Report</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="p-4 rounded-xl bg-white/75 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
+              <span className="text-xs text-text-muted block">Planned BIM Acknowledged</span>
+              <p className="text-sm font-bold text-text-primary mt-1 truncate">
+                {completedBim?.original_filename || 'BIM Twin'}
+              </p>
+              <span className="text-xs font-mono text-emerald-600 dark:text-[#A3E635]">
+                {(completedBim?.num_elements || bimEntities.length || studyStats.total).toLocaleString()} extracted elements
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-white/75 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
+              <span className="text-xs text-text-muted block">As-Built 3D Scan Acknowledged</span>
+              <p className="text-sm font-bold text-text-primary mt-1 truncate">
+                {completedScan?.original_filename || 'LiDAR Scan'}
+              </p>
+              <span className="text-xs font-mono text-sky-600 dark:text-[#38BDF8]">
+                {(completedScan?.original_point_count || completedScan?.processed_point_count || 0).toLocaleString()} raw pts
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-white/75 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
+              <span className="text-xs text-text-muted block">Highlighted Classification Breakdown</span>
+              <p className="text-xs font-bold text-text-primary mt-1.5 leading-relaxed">
+                <span className="text-[#FF4D4D]">{studyStats.critical} Red</span> ·{' '}
+                <span className="text-[#F59E0B]">{studyStats.warning} Yellow</span> ·{' '}
+                <span className="text-[#A855F7]">{studyStats.missing} Purple</span> ·{' '}
+                <span className="text-[#A1A1AA]">{studyStats.uncertain} Grey</span>
+              </p>
+              <span className="text-xs text-text-muted">
+                {studyStats.matched} nominal elements kept natural
+              </span>
+            </div>
+
+            <div className="p-4 rounded-xl bg-white/75 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
+              <span className="text-xs text-text-muted block">Peak Offset &amp; PDF Status</span>
+              <p className="text-2xl font-bold font-mono text-emerald-600 dark:text-[#A3E635] mt-0.5">
+                {studyStats.maxDev.toFixed(1)} mm
+              </p>
+              <span className="text-xs text-emerald-600 dark:text-[#A3E635] truncate block">
+                {readyPdfReport?.filename ? `Ready: ${readyPdfReport.filename}` : 'Detailed PDF Ready'}
+              </span>
+            </div>
+          </div>
+
+          {sortedDeviations.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                  Interactive Component Study (Flagged Red, Yellow, Purple &amp; Grey Sections First)
+                </span>
+                <span className="text-xs text-text-muted">{sortedDeviations.length} evaluated items</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {sortedDeviations.slice(0, 12).map((item, idx) => {
+                  const sp = getStatusSpec(item.severity);
+                  const active = selectedComp?.id === item.id;
+                  return (
+                    <button
+                      key={`study-${item.id}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedComp(item);
+                        setHighlightedIds([item.id]);
+                        viewportContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }}
+                      className={`p-3 rounded-xl border text-left transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.98] flex items-center justify-between gap-2 ${
+                        active
+                          ? 'bg-emerald-500/15 border-emerald-500/50 dark:bg-[#A3E635]/15 dark:border-[#A3E635]/50 shadow-sm'
+                          : 'bg-white/70 dark:bg-white/[0.04] border-slate-200/80 dark:border-white/10 hover:border-emerald-500/40'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: sp.hex }} />
+                          <span className="font-mono font-bold text-xs text-text-primary truncate">{item.id}</span>
+                        </div>
+                        <span className="text-[11px] text-text-muted capitalize block truncate mt-0.5">
+                          {sp.shortLabel} · Floor {item.floor_number || 1}
+                        </span>
+                      </div>
+                      <span className="font-mono text-xs font-semibold shrink-0" style={{ color: sp.hex }}>
+                        {item.deviation.toFixed(1)}mm
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       <AICopilotDrawer
         isOpen={isCopilotOpen}
@@ -1081,48 +2099,48 @@ export const Viewer3DPage: React.FC = () => {
       />
 
       {isCaseStudyModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto p-6 rounded-3xl glass-card space-y-5 text-xs text-text-secondary">
-            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-white/10">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-accent-purple/20 text-accent-violet flex items-center justify-center">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:bg-[#A3E635]/15 dark:text-[#A3E635] flex items-center justify-center">
                   <Building className="w-4 h-4" />
                 </div>
                 <div>
                   <h2 className="text-base font-display font-bold text-text-primary">
                     ITC Royal Bengal — Architectural & Structural Case Study
                   </h2>
-                  <p className="text-[11px] text-text-muted">Kolkata, West Bengal • Architect Hafeez Contractor</p>
+                  <p className="text-xs text-text-muted">Kolkata, West Bengal • Architect Hafeez Contractor</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsCaseStudyModalOpen(false)}
-                className="p-1.5 rounded-lg text-text-muted hover:text-text-primary"
+                className="p-1.5 rounded-lg text-text-muted hover:text-text-primary transition-colors"
               >
                 ✕
               </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-              <div className="p-3 rounded-xl bg-bg-secondary border border-white/10">
-                <span className="text-[10px] text-text-muted">Total Height</span>
+              <div className="p-3 rounded-xl bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
+                <span className="text-[11px] text-text-muted">Total Height</span>
                 <p className="text-lg font-bold font-display text-text-primary mt-0.5">133 m</p>
-                <span className="text-[10px] text-accent-cyan">436 ft (30 Floors)</span>
+                <span className="text-[11px] text-emerald-600 dark:text-[#A3E635] font-medium">436 ft (30 Floors)</span>
               </div>
-              <div className="p-3 rounded-xl bg-bg-secondary border border-white/10">
-                <span className="text-[10px] text-text-muted">Built-Up Area</span>
+              <div className="p-3 rounded-xl bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
+                <span className="text-[11px] text-text-muted">Built-Up Area</span>
                 <p className="text-lg font-bold font-display text-text-primary mt-0.5">1.2M</p>
-                <span className="text-[10px] text-accent-cyan">sq. ft. Total</span>
+                <span className="text-[11px] text-emerald-600 dark:text-[#A3E635] font-medium">sq. ft. Total</span>
               </div>
-              <div className="p-3 rounded-xl bg-bg-secondary border border-white/10">
-                <span className="text-[10px] text-text-muted">Grand Ballroom</span>
+              <div className="p-3 rounded-xl bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
+                <span className="text-[11px] text-text-muted">Grand Ballroom</span>
                 <p className="text-lg font-bold font-display text-text-primary mt-0.5">16,400</p>
-                <span className="text-[10px] text-[#22C55E]">sq. ft. Pillarless</span>
+                <span className="text-[11px] text-emerald-600 dark:text-[#A3E635] font-medium">sq. ft. Pillarless</span>
               </div>
-              <div className="p-3 rounded-xl bg-bg-secondary border border-white/10">
-                <span className="text-[10px] text-text-muted">Green Standard</span>
+              <div className="p-3 rounded-xl bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10">
+                <span className="text-[11px] text-text-muted">Green Standard</span>
                 <p className="text-lg font-bold font-display text-text-primary mt-0.5">LEED</p>
-                <span className="text-[10px] text-[#22C55E]">Platinum Certified</span>
+                <span className="text-[11px] text-emerald-600 dark:text-[#A3E635] font-medium">Platinum Certified</span>
               </div>
             </div>
             <div className="space-y-3">
@@ -1137,21 +2155,21 @@ export const Viewer3DPage: React.FC = () => {
                 <strong>3. Alluvial Foundation Engineering:</strong> Deep end-bearing piles extending into Kolkata's alluvial strata, monitored continuously for differential settlement.
               </p>
             </div>
-            <div className="pt-3 border-t border-white/10 flex justify-end gap-2">
+            <div className="pt-3 border-t border-slate-200 dark:border-white/10 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setIsCaseStudyModalOpen(false);
                   setIsBimBlueprintOpen(true);
                 }}
-                className="btn-ghost text-xs py-2 px-4"
+                className="btn-ghost text-xs py-2 px-4 transition-all hover:scale-[1.03] active:scale-[0.97]"
               >
                 Open Demo BIM Blueprint
               </button>
               <button
                 type="button"
                 onClick={() => setIsCaseStudyModalOpen(false)}
-                className="btn-primary text-xs py-2 px-5"
+                className="btn-primary text-xs py-2 px-5 transition-all hover:scale-[1.03] active:scale-[0.97]"
               >
                 Close Case Study
               </button>

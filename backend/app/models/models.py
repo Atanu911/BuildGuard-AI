@@ -55,6 +55,8 @@ class Project(Base):
     building_type = Column(String(100), nullable=True)
     num_floors = Column(Integer, nullable=True)
     construction_stage = Column(String(100), nullable=True)
+    card_image_url = Column(String(512), nullable=True)
+    architecture_meta_json = Column(Text, nullable=True)
     owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=_utcnow)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
@@ -94,10 +96,139 @@ class BIMModel(Base):
     processing_status = Column(String(50), default="pending")
     element_data = Column(Text, nullable=True)  # JSON string
     upload_timestamp = Column(DateTime, default=_utcnow)
+    checksum_sha256 = Column(String(64), nullable=True, index=True)
+    processing_duration_sec = Column(Float, nullable=True)
+    schema_version = Column(String(50), nullable=True)
+    coordinate_system = Column(Text, nullable=True)
+    bounds_json = Column(Text, nullable=True)
+    statistics_json = Column(Text, nullable=True)
+    warnings_json = Column(Text, nullable=True)
+    error_message = Column(Text, nullable=True)
+    geometry_glb_path = Column(String(500), nullable=True)
+    version_number = Column(Integer, default=1)
+    source_provider = Column(String(50), default="upload")
+    uploaded_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     # relationships
     project = relationship("Project", back_populates="bim_models")
     analyses = relationship("AnalysisJob", back_populates="bim_model")
+    upload_jobs = relationship("BIMUploadJob", back_populates="bim_model", cascade="all, delete-orphan")
+    elements = relationship("BIMElement", back_populates="bim_model", cascade="all, delete-orphan")
+    clashes = relationship("BIMClashReport", back_populates="bim_model", cascade="all, delete-orphan")
+    processing_logs = relationship("BIMProcessingLog", back_populates="bim_model", cascade="all, delete-orphan")
+    ar_sessions = relationship("ARAlignmentSession", back_populates="bim_model", cascade="all, delete-orphan")
+
+
+class BIMUploadJob(Base):
+    __tablename__ = "bim_upload_jobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    bim_model_id = Column(Integer, ForeignKey("bim_models.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    status = Column(String(50), default="queued")  # queued | validating | extracting | classifying | building_geometry | completed | failed | cancelled
+    progress_pct = Column(Integer, default=0)
+    stage_message = Column(String(255), default="Queued for processing")
+    error_message = Column(Text, nullable=True)
+    warnings_json = Column(Text, nullable=True)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=_utcnow)
+
+    bim_model = relationship("BIMModel", back_populates="upload_jobs")
+
+
+class BIMElement(Base):
+    __tablename__ = "bim_elements"
+
+    id = Column(Integer, primary_key=True, index=True)
+    bim_model_id = Column(Integer, ForeignKey("bim_models.id"), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    global_id = Column(String(128), nullable=False, index=True)
+    ifc_type = Column(String(128), nullable=False, index=True)
+    name = Column(String(255), nullable=True)
+    description = Column(Text, nullable=True)
+    category = Column(String(50), nullable=False, index=True)  # Structural | Electrical | Plumbing | HVAC | Architectural | Unclassified
+    sub_category = Column(String(100), nullable=True)
+    storey_name = Column(String(128), nullable=True)
+    material_name = Column(String(255), nullable=True)
+    dimensions_json = Column(Text, nullable=True)
+    placement_json = Column(Text, nullable=True)
+    bbox_json = Column(Text, nullable=True)
+    properties_json = Column(Text, nullable=True)
+    geometry_ref = Column(String(255), nullable=True)
+    verification_status = Column(String(50), default="planned")  # planned | as_built | sensor_verified | unverified
+
+    bim_model = relationship("BIMModel", back_populates="elements")
+
+
+class BIMSpatialRelationship(Base):
+    __tablename__ = "bim_spatial_relationships"
+
+    id = Column(Integer, primary_key=True, index=True)
+    bim_model_id = Column(Integer, ForeignKey("bim_models.id"), nullable=False, index=True)
+    source_element_id = Column(Integer, ForeignKey("bim_elements.id"), nullable=False)
+    target_element_id = Column(Integer, ForeignKey("bim_elements.id"), nullable=True)
+    relationship_type = Column(String(64), nullable=False)  # contained_in | connected_to | intersects | adjacent_to
+    target_label = Column(String(255), nullable=True)
+    details_json = Column(Text, nullable=True)
+
+
+class BIMProcessingLog(Base):
+    __tablename__ = "bim_processing_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    job_id = Column(Integer, ForeignKey("bim_upload_jobs.id"), nullable=True, index=True)
+    bim_model_id = Column(Integer, ForeignKey("bim_models.id"), nullable=False, index=True)
+    level = Column(String(32), default="info")  # info | warning | error
+    stage = Column(String(64), default="pipeline")
+    message = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=_utcnow)
+
+    bim_model = relationship("BIMModel", back_populates="processing_logs")
+
+
+class BIMClashReport(Base):
+    __tablename__ = "bim_clash_reports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    bim_model_id = Column(Integer, ForeignKey("bim_models.id"), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    element_a_id = Column(Integer, ForeignKey("bim_elements.id"), nullable=False)
+    element_b_id = Column(Integer, ForeignKey("bim_elements.id"), nullable=False)
+    element_a_global_id = Column(String(128), nullable=False)
+    element_b_global_id = Column(String(128), nullable=False)
+    clash_pair_type = Column(String(100), nullable=False)
+    intersection_volume_m3 = Column(Float, default=0.0)
+    overlap_mm = Column(Float, default=0.0)
+    location_json = Column(Text, nullable=True)
+    classification = Column(String(64), default="geometric_intersection")  # geometric_intersection | confirmed_conflict
+    severity = Column(String(32), default="warning")
+    description = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=_utcnow)
+
+    bim_model = relationship("BIMModel", back_populates="clashes")
+
+
+class ARAlignmentSession(Base):
+    __tablename__ = "ar_alignment_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    bim_model_id = Column(Integer, ForeignKey("bim_models.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    device_platform = Column(String(50), default="webxr")  # webxr | arcore | arkit | camera_fallback
+    anchor_matrix_json = Column(Text, nullable=True)
+    offset_xyz_json = Column(Text, nullable=True)
+    rotation_deg = Column(Float, default=0.0)
+    scale_factor = Column(Float, default=1.0)
+    visible_categories_json = Column(Text, nullable=True)
+    transparency = Column(Float, default=0.65)
+    alignment_status = Column(String(50), default="calibrated")
+    created_at = Column(DateTime, default=_utcnow)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+    bim_model = relationship("BIMModel", back_populates="ar_sessions")
 
 
 # ---------------------------------------------------------------------------

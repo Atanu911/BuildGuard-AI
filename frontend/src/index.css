@@ -4,32 +4,32 @@
 
 @layer base {
 
-  /* Soft Ice-White Light Variant (same Light-Blue HUD tokens on bright surface) */
+  /* Clean Architectural Light Theme (neutral slate & crisp white cards) */
   :root,
   .light {
-    --bg-primary: 244 248 253;      /* #F4F8FD Soft Ice White */
-    --bg-secondary: 255 255 255;    /* #FFFFFF Pure Crystal */
-    --bg-navy: 232 241 252;         /* #E8F1FC Pale Ice Tint */
-    --bg-card: 255 255 255;         /* #FFFFFF Frosted Card */
-    --bg-card-hover: 246 250 255;   /* #F6FAFF Ice Hover */
-    --bg-sidebar: 248 251 255;      /* #F8FBFF Ice Rail */
-    --surface-primary: 222 234 248; /* #DEEAF8 Soft Ice Control */
-    --text-primary: 11 16 32;       /* #0B1020 Deep Navy Ink */
-    --text-secondary: 52 69 99;     /* #344563 Steel Slate */
-    --text-muted: 100 116 139;      /* #64748B Cool Slate */
-    --border-subtle: 199 221 246;   /* #C7DDF6 Soft Ice Hairline */
-    --border-strong: 125 181 232;   /* #7DB5E8 Defined Ice Border */
-    --accent-cyan: 14 165 233;      /* #0EA5E9 Crisp Ice Cyan */
-    --accent-blue: 65 105 245;      /* #4169F5 Electric Blue */
-    --accent-info: 72 199 242;      /* #48C7F2 Bright Cyan */
-    --accent-purple: 168 85 247;    /* #A855F7 Violet */
-    --accent-amber: 245 166 35;     /* #F5A623 Tactical Amber */
-    /* 5-Colour Status System (semantic meaning, always icon + text) */
-    --severity-success: 16 185 129; /* #10B981 Correct (Green) */
-    --severity-warning: 245 158 11; /* #F59E0B Warning (Yellow/Amber) */
-    --severity-critical: 239 68 68; /* #EF4444 Critical (Red) */
-    --severity-missing: 168 85 247; /* #A855F7 Missing (Purple) */
-    --severity-uncertain: 113 113 122;/* #71717A Uncertain (Grey) */
+    --bg-primary: 245 246 250;      /* #F5F6FA Clean Canvas */
+    --bg-secondary: 255 255 255;    /* #FFFFFF Pure Surface */
+    --bg-navy: 238 240 246;         /* #EEF0F6 Subtle Track */
+    --bg-card: 255 255 255;         /* #FFFFFF Card */
+    --bg-card-hover: 249 250 251;   /* #F9FAFB Hover */
+    --bg-sidebar: 18 20 35;         /* #121423 Deep Slate Rail */
+    --surface-primary: 243 244 246; /* #F3F4F6 Control Surface */
+    --text-primary: 17 24 39;       /* #111827 Crisp Charcoal */
+    --text-secondary: 75 85 99;     /* #4B5563 Slate Ink */
+    --text-muted: 107 114 128;      /* #6B7280 Neutral Slate */
+    --border-subtle: 203 213 225;   /* #CBD5E1 Clean Slate Hairline */
+    --border-strong: 148 163 184;   /* #94A3B8 Defined Slate Border */
+    --accent-cyan: 16 185 129;      /* #10B981 Emerald Green (matches Dashboard & Projects) */
+    --accent-blue: 14 165 233;      /* #0EA5E9 Sky Cyan */
+    --accent-info: 56 189 248;      /* #38BDF8 Info Sky */
+    --accent-purple: 20 184 166;    /* #14B8A6 Deep Mint Teal */
+    --accent-amber: 245 158 11;     /* #F59E0B Amber */
+    /* 5-Colour Status System */
+    --severity-success: 16 185 129; /* #10B981 */
+    --severity-warning: 245 158 11; /* #F59E0B */
+    --severity-critical: 239 68 68; /* #EF4444 */
+    --severity-missing: 59 130 246; /* #3B82F6 */
+    --severity-uncertain: 107 114 128;/* #6B7280 */
   }
 
   /* ═══════════════════════════════════════════════════════════════
@@ -38,36 +38,35 @@
      ═══════════════════════════════════════════════════════════════ */
   .dark {
     /* Backgrounds — near-black midnight & deep navy panels */
-    --bg-primary:      5 5 9;        /* #050509 near-black base */
-    --bg-secondary:    11 16 32;     /* #0B1020 dark HUD panel */
-    --bg-navy:         17 21 47;     /* #11152F elevated navy panel */
-    --bg-card:         11 16 32;     /* #0B1020 panel cards */
-    --bg-card-hover:   17 21 47;     /* #11152F hover lift */
-    --bg-sidebar:      8 11 24;      /* #080B18 sidebar rail */
-    --surface-primary: 20 27 58;     /* #141B3A control surface */
+    --bg-primary:      8 13 28;
+    --bg-secondary:    11 18 36;
+    --bg-navy:         20 33 61;
+    --bg-card:         14 23 44;
+    --bg-card-hover:   19 31 58;
+    --bg-sidebar:      9 14 29;
+    --surface-primary: 20 32 58;
 
-    /* Text */
-    --text-primary:   234 246 255;   /* crisp ice-white */
-    --text-secondary: 170 212 246;   /* secondary ice text */
-    --text-muted:     108 138 176;   /* muted steel-blue */
+    --text-primary:   248 250 252;
+    --text-secondary: 186 210 238;
+    --text-muted:     130 156 189;
 
     /* Borders — ice blue */
-    --border-subtle:  125 211 252;   /* #7DD3FC — use at /0.28 */
-    --border-strong:  125 211 252;   /* #7DD3FC — use at /0.55 */
+    --border-subtle:  30 52 88;      /* #1E3458 clean steel-cyan edge */
+    --border-strong:  56 189 248;    /* #38BDF8 luminous sky cyan */
 
     /* Accents — Light-Blue HUD (Zero green branding) */
-    --accent-cyan:    125 211 252;   /* #7DD3FC primary ice blue */
-    --accent-blue:    65 105 245;    /* #4169F5 electric blue */
-    --accent-info:    72 199 242;    /* #48C7F2 bright cyan */
-    --accent-purple:  168 85 247;    /* #A855F7 purple */
-    --accent-amber:   245 166 35;    /* #F5A623 tactical amber */
+    --accent-cyan:    56 189 248;
+    --accent-blue:    59 130 246;
+    --accent-info:    34 211 238;
+    --accent-purple:  99 102 241;
+    --accent-amber:   250 204 21;
 
     /* 5-Colour Status System — semantic meaning preserved with icon + text */
-    --severity-success:  34 197 94;  /* #22C55E Correct (Green) */
-    --severity-warning:  245 158 11; /* #F59E0B Warning (Yellow) */
-    --severity-critical: 255 77 77;  /* #FF4D4D Critical (Red) */
-    --severity-missing:  168 85 247; /* #A855F7 Missing (Purple) */
-    --severity-uncertain:148 163 184;/* #94A3B8 Uncertain (Grey) */
+    --severity-success:  16 185 129; /* #10B981 emerald */
+    --severity-warning:  250 204 21; /* #FACC15 amber */
+    --severity-critical: 239 68 68;  /* #EF4444 red */
+    --severity-missing:  56 189 248; /* #38BDF8 sky blue */
+    --severity-uncertain:148 163 184;/* #94A3B8 slate */
   }
 
   body {
@@ -111,107 +110,70 @@
 
 @layer components {
 
-  /* Core elevated surface card with luxury specular highlight */
+  /* Clean elevated surface card (matches Dashboard HUD glass) */
   .surface-card {
-    @apply bg-bg-card/95 backdrop-blur-xl rounded-2xl;
-    border: 1px solid rgb(var(--border-subtle) / 0.9);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.7),
-      0 1px 2px rgba(17, 20, 24, 0.03),
-      0 12px 32px -12px rgba(17, 20, 24, 0.08);
+    @apply bg-white/80 dark:bg-[#0B1628]/75 backdrop-blur-xl rounded-2xl transition-colors;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
   }
 
   .dark .surface-card {
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.06),
-      0 1px 2px rgba(10, 12, 16, 0.16),
-      0 16px 36px -14px rgba(10, 12, 16, 0.34);
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 20px 46px rgba(0, 0, 0, 0.42);
   }
 
   /* Hoverable card */
   .surface-card-hover {
-    @apply bg-bg-card/95 backdrop-blur-xl rounded-2xl transition-all duration-300 hover:-translate-y-0.5;
-    border: 1px solid rgb(var(--border-subtle) / 0.9);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.7),
-      0 1px 2px rgba(17, 20, 24, 0.03),
-      0 12px 30px -12px rgba(17, 20, 24, 0.07);
+    @apply bg-white/80 dark:bg-[#0B1628]/75 backdrop-blur-xl rounded-2xl transition-all duration-200;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
   }
 
   .dark .surface-card-hover {
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.06),
-      0 14px 32px -14px rgba(10, 12, 16, 0.32);
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 20px 46px rgba(0, 0, 0, 0.42);
   }
 
   .surface-card-hover:hover {
-    border-color: rgb(var(--accent-cyan) / 0.45);
-    box-shadow:
-      0 16px 36px -10px rgba(17, 20, 24, 0.12),
-      0 0 0 1px rgb(var(--accent-cyan) / 0.14);
+    border-color: rgba(56, 189, 248, 0.45);
+    box-shadow: 0 22px 50px rgba(15, 23, 42, 0.14);
   }
 
-  /* Editorial frosted glass card with refined teal-to-copper gradient border */
+  /* Frosted HUD glass card */
   .glass-card {
-    @apply relative rounded-2xl backdrop-blur-2xl overflow-hidden;
-    background: linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(250, 249, 246, 0.92) 100%);
-    box-shadow:
-      0 2px 6px rgba(24, 24, 27, 0.04),
-      0 18px 44px -14px rgba(24, 24, 27, 0.1);
+    @apply relative rounded-2xl bg-white/85 dark:bg-[#0B1628]/75 backdrop-blur-xl overflow-hidden transition-colors;
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    box-shadow: 0 12px 34px rgba(15, 23, 42, 0.08);
   }
 
-  .glass-card::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    background: linear-gradient(135deg,
-        rgb(var(--accent-cyan) / 0.34) 0%,
-        rgb(var(--border-strong) / 0.45) 50%,
-        rgb(var(--accent-amber) / 0.28) 100%);
-    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    pointer-events: none;
+  .dark .glass-card {
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.48);
   }
 
   /* Architectural blueprint coordinate grid */
   .blueprint-grid {
     background-image:
-      linear-gradient(to right, rgb(var(--accent-cyan) / 0.055) 1px, transparent 1px),
-      linear-gradient(to bottom, rgb(var(--accent-cyan) / 0.055) 1px, transparent 1px),
-      radial-gradient(circle at 1px 1px, rgb(var(--accent-cyan) / 0.12) 1px, transparent 0);
+      linear-gradient(to right, rgb(var(--accent-cyan) / 0.04) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(var(--accent-cyan) / 0.04) 1px, transparent 1px),
+      radial-gradient(circle at 1px 1px, rgb(var(--accent-cyan) / 0.1) 1px, transparent 0);
     background-size: 48px 48px, 48px 48px, 48px 48px;
   }
 
   /* Unified text input & select field */
   .input-field {
-    @apply w-full px-3.5 py-2.5 bg-bg-secondary rounded-xl text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent-cyan/60 focus:ring-2 focus:ring-accent-cyan/15 transition-all duration-200;
-    border: 1px solid rgb(var(--border-strong) / 0.7);
+    @apply w-full px-3.5 py-2.5 bg-white/80 dark:bg-[#0E1B30]/80 rounded-xl text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-[#38BDF8]/25 transition-all duration-200;
+    border: 1px solid rgba(148, 163, 184, 0.35);
   }
 
-  /* Primary electric/ice-blue CTA button with sheen sweep */
+  .dark .input-field {
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+
+  /* Primary HUD CTA button (matches Dashboard lime/emerald aesthetic) */
   .btn-primary {
-    @apply relative overflow-hidden px-5 py-2.5 rounded-xl font-semibold text-sm bg-gradient-to-r from-[#4169F5] via-[#2F80ED] to-[#48C7F2] text-white inline-flex items-center justify-center gap-2 hover:brightness-110 active:scale-[0.985] transition-all duration-200 disabled:opacity-50 disabled:pointer-events-none;
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.28),
-      0 8px 20px -6px rgba(72, 199, 242, 0.45);
-  }
-
-  .btn-primary::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.18) 50%, transparent 70%);
-    transform: translateX(-100%);
-    transition: transform 0.65s ease;
-    pointer-events: none;
-  }
-
-  .btn-primary:hover::after {
-    transform: translateX(100%);
+    @apply relative overflow-hidden px-5 py-2.5 rounded-xl font-semibold text-sm bg-emerald-600 text-white dark:bg-gradient-to-r dark:from-[#D9F99D] dark:to-[#BEF264] dark:text-slate-950 inline-flex items-center justify-center gap-2 hover:brightness-105 active:scale-[0.985] transition-all duration-200 disabled:opacity-50 disabled:pointer-events-none;
+    box-shadow: 0 8px 22px -6px rgba(16, 185, 129, 0.35);
   }
 
   /* Secondary architectural ghost button */
@@ -912,3 +874,34 @@
 /* ── Status badge (preserve semantic colours in HUD mode) ── */
 /* These already exist as .status-badge.correct / .warning / .critical / .missing */
 /* In dark/HUD mode, keep the same semantic tints — no override needed */
+
+/* ── Precision Architectural Page & Card Entrance Animations ── */
+@keyframes pageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes cardRise {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.982);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.page-enter {
+  animation: pageEnter 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.card-rise {
+  animation: cardRise 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}

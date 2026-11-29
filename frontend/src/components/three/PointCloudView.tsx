@@ -6,6 +6,7 @@ interface PointCloudViewProps {
   pointCount?: number;
   mode?: 'bim' | 'scan' | 'overlay' | 'heatmap' | 'wireframe';
   isLandmark?: boolean;
+  isSkyline?: boolean;
   customPoints?: number[][];
   customColors?: number[][];
 }
@@ -14,6 +15,7 @@ export const PointCloudView: React.FC<PointCloudViewProps> = ({
   pointCount = 24000,
   mode = 'overlay',
   isLandmark = false,
+  isSkyline = false,
   customPoints,
   customColors,
 }) => {
@@ -55,8 +57,9 @@ export const PointCloudView: React.FC<PointCloudViewProps> = ({
       return (seed - 1) / 2147483646;
     };
 
-    const floors = isLandmark ? 5 : 4;
-    const floorH = 3.5;
+    const floors = isLandmark ? 5 : isSkyline ? 12 : 4;
+    const floorH = isSkyline ? 1.72 : 3.5;
+    const baseY = isSkyline ? -7.5 : -5.0;
 
     for (let i = 0; i < pointCount; i++) {
       const u = rand();
@@ -65,18 +68,28 @@ export const PointCloudView: React.FC<PointCloudViewProps> = ({
       let z = 0;
       let kind: 'facade' | 'slab' | 'col' | 'core' | 'plaza' = 'facade';
 
+      const dimsForFloor = (fl: number) => {
+        if (isLandmark) {
+          return fl >= 2 ? [12.8, 9.6] : [16.0, 12.0];
+        }
+        if (isSkyline) {
+          if (fl < 2) return [10.6, 8.6];
+          if (fl >= floors - 2) return [5.8, 4.6];
+          return [7.0, 5.6];
+        }
+        return [16.0, 12.0];
+      };
+
       if (u < 0.1) {
         // Architectural site plaza & entrance steps
-        x = (rand() - 0.5) * 20;
-        z = (rand() - 0.5) * 15;
-        y = -5.2 + (rand() - 0.5) * 0.06;
+        x = (rand() - 0.5) * (isSkyline ? 16 : 20);
+        z = (rand() - 0.5) * (isSkyline ? 13 : 15);
+        y = baseY - 0.2 + (rand() - 0.5) * 0.06;
         kind = 'plaza';
       } else if (u < 0.26) {
         // Concrete floor slab & spandrel edge beams
         const fl = Math.floor(rand() * (floors + 1));
-        const upper = isLandmark && fl >= 2;
-        const w = upper ? 12.8 : 16.0;
-        const d = upper ? 9.6 : 12.0;
+        const [w, d] = dimsForFloor(fl);
         if (rand() > 0.45) {
           if (rand() > 0.5) {
             x = (rand() > 0.5 ? w / 2 : -w / 2) + (rand() - 0.5) * 0.1;
@@ -89,35 +102,33 @@ export const PointCloudView: React.FC<PointCloudViewProps> = ({
           x = (rand() - 0.5) * w;
           z = (rand() - 0.5) * d;
         }
-        y = fl * floorH - 5.0 + (rand() - 0.5) * 0.09;
+        y = fl * floorH + baseY + (rand() - 0.5) * 0.09;
         kind = 'slab';
       } else if (u < 0.44) {
         // Tuscan colonnade / structural columns
         const fl = Math.floor(rand() * floors);
         const upper = isLandmark && fl >= 2;
-        const xs = upper ? [-2, 2] : [-6, -2, 2, 6];
-        const zs = upper ? [0] : [-4, 0, 4];
+        const xs = isSkyline ? [-2.7, 0, 2.7] : upper ? [-2, 2] : [-6, -2, 2, 6];
+        const zs = isSkyline ? [-2.2, 2.2] : upper ? [0] : [-4, 0, 4];
         const cx = xs[Math.floor(rand() * xs.length)];
         const cz = zs[Math.floor(rand() * zs.length)];
         const ang = rand() * Math.PI * 2;
-        const r = isLandmark && fl === 0 ? 0.35 : 0.25;
+        const r = isLandmark && fl === 0 ? 0.35 : isSkyline ? 0.18 : 0.25;
         x = cx + Math.cos(ang) * r + (rand() - 0.5) * 0.03;
         z = cz + Math.sin(ang) * r + (rand() - 0.5) * 0.03;
-        y = fl * floorH + rand() * floorH - 5.0;
+        y = fl * floorH + rand() * floorH + baseY;
         kind = 'col';
       } else if (u < 0.56) {
         // Central Seismic RCC Shear Core
-        const wx = rand() > 0.5 ? -1.55 : 1.55;
-        x = wx + (rand() - 0.5) * 0.48;
-        z = (rand() - 0.5) * 4.2;
-        y = rand() * (floors * floorH) - 5.0;
+        const wx = rand() > 0.5 ? (isSkyline ? -1.1 : -1.55) : (isSkyline ? 1.1 : 1.55);
+        x = wx + (rand() - 0.5) * 0.42;
+        z = (rand() - 0.5) * (isSkyline ? 2.8 : 4.2);
+        y = rand() * (floors * floorH) + baseY;
         kind = 'core';
       } else {
         // Stepped Architectural Facade Curtain Wall + Vertical Mullions + Rooftop Crown
         const fl = Math.floor(rand() * floors);
-        const upper = isLandmark && fl >= 2;
-        const w = upper ? 12.8 : 16.0;
-        const d = upper ? 9.6 : 12.0;
+        const [w, d] = dimsForFloor(fl);
         const side = Math.floor(rand() * 4);
         const mullionSnap = rand() > 0.65;
 
@@ -130,7 +141,7 @@ export const PointCloudView: React.FC<PointCloudViewProps> = ({
           if (mullionSnap) z = Math.round(z / 3.2) * 3.2 + (rand() - 0.5) * 0.08;
           x = (side === 2 ? w / 2 : -w / 2) + (rand() - 0.5) * 0.08;
         }
-        y = fl * floorH + rand() * floorH - 5.0;
+        y = fl * floorH + rand() * floorH + baseY;
         kind = 'facade';
       }
 
@@ -175,7 +186,7 @@ export const PointCloudView: React.FC<PointCloudViewProps> = ({
     }
 
     return [pos, col];
-  }, [pointCount, mode, isLandmark, customPoints, customColors]);
+  }, [pointCount, mode, isLandmark, isSkyline, customPoints, customColors]);
 
   if (mode === 'bim') {
     return null;

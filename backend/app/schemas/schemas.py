@@ -68,6 +68,8 @@ class ProjectResponse(BaseModel):
     building_type: Optional[str] = None
     num_floors: Optional[int] = None
     construction_stage: Optional[str] = None
+    card_image_url: Optional[str] = None
+    architecture_meta: Optional[Dict[str, Any]] = None
     owner_id: int
     created_at: datetime
     updated_at: Optional[datetime] = None
@@ -93,6 +95,111 @@ class BIMModelResponse(BaseModel):
     processing_status: str = "pending"
     element_data: Optional[str] = None
     upload_timestamp: datetime
+    checksum_sha256: Optional[str] = None
+    processing_duration_sec: Optional[float] = None
+    schema_version: Optional[str] = None
+    coordinate_system: Optional[str] = None
+    bounds_json: Optional[str] = None
+    statistics_json: Optional[str] = None
+    warnings_json: Optional[str] = None
+    error_message: Optional[str] = None
+    geometry_glb_path: Optional[str] = None
+    version_number: int = 1
+    source_provider: Optional[str] = "upload"
+    job_id: Optional[int] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class BIMUploadJobResponse(BaseModel):
+    id: int
+    project_id: int
+    bim_model_id: int
+    status: str
+    progress_pct: int = 0
+    stage_message: Optional[str] = None
+    error_message: Optional[str] = None
+    warnings_json: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class BIMElementResponse(BaseModel):
+    id: int
+    bim_model_id: int
+    project_id: int
+    global_id: str
+    ifc_type: str
+    name: Optional[str] = None
+    description: Optional[str] = None
+    category: str
+    sub_category: Optional[str] = None
+    storey_name: Optional[str] = None
+    material_name: Optional[str] = None
+    dimensions_json: Optional[str] = None
+    placement_json: Optional[str] = None
+    bbox_json: Optional[str] = None
+    properties_json: Optional[str] = None
+    geometry_ref: Optional[str] = None
+    verification_status: str = "planned"
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class BIMClashReportResponse(BaseModel):
+    id: int
+    bim_model_id: int
+    project_id: int
+    element_a_id: int
+    element_b_id: int
+    element_a_global_id: str
+    element_b_global_id: str
+    clash_pair_type: str
+    intersection_volume_m3: float = 0.0
+    overlap_mm: float = 0.0
+    location_json: Optional[str] = None
+    classification: str = "geometric_intersection"
+    severity: str = "warning"
+    description: str
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class BIMCompareRequest(BaseModel):
+    target_model_id: int
+
+
+class ARAlignmentSessionCreate(BaseModel):
+    project_id: int
+    bim_model_id: int
+    device_platform: str = "webxr"
+    anchor_matrix: Optional[List[float]] = None
+    offset_xyz: Optional[List[float]] = None
+    rotation_deg: float = 0.0
+    scale_factor: float = 1.0
+    visible_categories: Optional[List[str]] = None
+    transparency: float = 0.65
+    alignment_status: str = "calibrated"
+
+
+class ARAlignmentSessionResponse(BaseModel):
+    id: int
+    project_id: int
+    bim_model_id: int
+    device_platform: str
+    anchor_matrix_json: Optional[str] = None
+    offset_xyz_json: Optional[str] = None
+    rotation_deg: float = 0.0
+    scale_factor: float = 1.0
+    visible_categories_json: Optional[str] = None
+    transparency: float = 0.65
+    alignment_status: str
+    created_at: datetime
+    updated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 

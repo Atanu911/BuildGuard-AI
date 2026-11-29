@@ -31,7 +31,7 @@ import { deviationsAPI, progressAPI, projectsAPI } from '@/lib/api';
 import { useProjectStore } from '@/stores/projectStore';
 
 export const Progress4DPage: React.FC = () => {
-  const { currentProject, activeProjectId } = useProjectStore();
+  const { currentProject, activeProjectId, setCurrentProject } = useProjectStore();
   const [projects, setProjects] = useState<any[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<number>(currentProject?.id || activeProjectId || 1);
   const [summary, setSummary] = useState<any>(null);
@@ -217,7 +217,12 @@ export const Progress4DPage: React.FC = () => {
             <Building className="w-3.5 h-3.5 text-accent-cyan" />
             <select
               value={selectedProjectId}
-              onChange={(e) => setSelectedProjectId(Number(e.target.value))}
+              onChange={(e) => {
+                const nextId = Number(e.target.value);
+                setSelectedProjectId(nextId);
+                const found = projects.find((p) => p.id === nextId);
+                if (found) setCurrentProject(found);
+              }}
               className="bg-transparent font-semibold text-text-primary focus:outline-none"
             >
               {projects.map((p) => (
@@ -309,6 +314,10 @@ export const Progress4DPage: React.FC = () => {
               <BuildingModel
                 mode="heatmap"
                 isLandmark={isLandmark}
+                architectureType={activeProj?.architecture_meta?.archetype}
+                architectureMeta={activeProj?.architecture_meta}
+                projectName={activeProj?.name}
+                numFloors={activeProj?.num_floors}
                 deviations={deviations}
                 maxConstructedFloor={maxConstructedFloor}
               />

@@ -36,7 +36,7 @@ interface ProjectState {
 export const useProjectStore = create<ProjectState>((set) => ({
   projects: [],
   currentProject: null,
-  activeProjectId: 1,
+  activeProjectId: 2,
   isLoading: false,
   error: null,
 
@@ -47,11 +47,19 @@ export const useProjectStore = create<ProjectState>((set) => ({
     set({ isLoading: true });
     try {
       const { data } = await projectsAPI.list({ search });
-      set((state) => ({
-        projects: data,
-        currentProject: state.currentProject || (data.length > 0 ? data[0] : null),
-        isLoading: false
-      }));
+      const preferred =
+        data.find((p: Project) => (p.name || '').toLowerCase().includes('itc')) ||
+        data[0] ||
+        null;
+      set((state) => {
+        const chosen = state.currentProject || preferred;
+        return {
+          projects: data,
+          currentProject: chosen,
+          activeProjectId: chosen ? chosen.id : state.activeProjectId,
+          isLoading: false,
+        };
+      });
     } catch (err: any) {
       set({ error: err.message, isLoading: false });
     }

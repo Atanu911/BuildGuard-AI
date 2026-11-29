@@ -192,29 +192,29 @@ def site_dossier_pdf(
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=1.8 * cm, bottomMargin=1.8 * cm, leftMargin=1.8 * cm, rightMargin=1.8 * cm)
     styles = getSampleStyleSheet()
-    title_st = ParagraphStyle("UrbanTitle", parent=styles["Title"], textColor=colors.HexColor("#0B5D2E"), fontSize=20, spaceAfter=6)
-    head_st = ParagraphStyle("UrbanHead", parent=styles["Heading2"], textColor=colors.HexColor("#1F7A3A"), fontSize=12, spaceBefore=12, spaceAfter=6)
+    title_st = ParagraphStyle("UrbanTitle", parent=styles["Title"], textColor=colors.HexColor("#4169F5"), fontSize=20, spaceAfter=6)
+    head_st = ParagraphStyle("UrbanHead", parent=styles["Heading2"], textColor=colors.HexColor("#0284C7"), fontSize=12, spaceBefore=12, spaceAfter=6)
     note_st = ParagraphStyle("UrbanNote", parent=styles["Normal"], fontSize=8, textColor=colors.HexColor("#555555"))
 
     elements = [
         Paragraph("BUILDGUARD AI · URBAN SCAN 3D DOSSIER", title_st),
         Paragraph(f"Site: {site.name} — {site.address}", styles["Normal"]),
         Spacer(1, 10),
-        Paragraph("1. Building & Spatial Data (OFFICIAL / OSM DATA)", head_st),
+        Paragraph("1. Building & Spatial Data (OFFICIAL / GIS DATA)", head_st),
     ]
 
     b_table = Table([
         ["Metric", "Value", "Classification"],
         ["Coordinates (WGS84)", f"{site.lat:.5f}, {site.lng:.5f}", "OFFICIAL"],
-        ["Footprint Area", f"{round(area_m2)} m²", "OFFICIAL / OSM"],
-        ["Floors / Floor Height", f"{floors} / {site.floor_height_m} m", "OFFICIAL / OSM"],
+        ["Footprint Area", f"{round(area_m2)} m²", "OFFICIAL / GIS"],
+        ["Floors / Basements / Height", f"{floors} / {int(props.get('basements') or 0)} B / {site.floor_height_m} m", "OFFICIAL / GIS"],
         ["Built Gross Area", f"{round(built_m2)} m²", "ESTIMATE"],
         ["Roof Type", site.roof_type.upper(), "SITE CONFIG"],
         ["Source Tags", site.source_tags or "OSM", "METADATA"],
     ], colWidths=[5 * cm, 7.5 * cm, 4.5 * cm])
     b_table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0A100A")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#5EFF8A")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0B1020")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#7DD3FC")),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
         ("FONTSIZE", (0, 0), (-1, -1), 9),
@@ -231,7 +231,7 @@ def site_dossier_pdf(
         ["Annual Yield / Homes", f"{kwh_yr:,} kWh/yr (~{homes} homes)", "Latitude irradiance model [ESTIMATE]"],
     ], colWidths=[5 * cm, 5.5 * cm, 6.5 * cm])
     e_table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0A100A")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0B1020")),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#F5A623")),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
@@ -470,7 +470,164 @@ async def coordinates_transform(
     }
 
 
-# ── Footprint proxy ───────────────────────────────────────────────────────────
+def _polygon_area_m2(coords: list) -> float:
+    """Spherical-projected shoelace area in square metres for [lon, lat] ring."""
+    if len(coords) < 3:
+        return 0.0
+    avg_lat = sum(c[1] for c in coords) / len(coords)
+    cos_lat = math.cos(math.radians(avg_lat))
+    pts = [(c[0] * 111320.0 * cos_lat, c[1] * 111320.0) for c in coords]
+    area = 0.0
+    for i in range(len(pts)):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % len(pts)]
+        area += x1 * y2 - x2 * y1
+    return round(abs(area) * 0.5, 1)
+
+
+def _in_spain(lat: float, lon: float) -> bool:
+    return (35.8 <= lat <= 43.9 and -9.5 <= lon <= 4.5) or (27.5 <= lat <= 29.5 and -18.3 <= lon <= -13.3)
+
+
+def _in_us(lat: float, lon: float) -> bool:
+    return (24.3 <= lat <= 49.5 and -125.0 <= lon <= -66.5) or (51.0 <= lat <= 71.5 and -179.0 <= lon <= -129.0) or (18.8 <= lat <= 22.3 and -160.5 <= lon <= -154.5)
+
+
+def _make_footprint_dict(fp_id: str, coords: list, props: dict) -> dict:
+    lons = [c[0] for c in coords]
+    lats = [c[1] for c in coords]
+    avg_lat = sum(lats) / len(lats)
+    cos_lat = math.cos(math.radians(avg_lat))
+    d_lon = (max(lons) - min(lons)) * 111320.0 * cos_lat
+    d_lat = (max(lats) - min(lats)) * 111320.0
+    floors = max(1, int(props.get("floors") or 2))
+    height = float(props.get("height") or floors * 3.0)
+    return {
+        "id": fp_id,
+        "coordinates": [coords],
+        "properties": {
+            "name": props.get("name"),
+            "building:levels": props.get("levels"),
+            "height": props.get("height"),
+            "building": props.get("building") or "yes",
+            "source": props.get("source") or "osm",
+            "area_m2": props.get("area_m2") or _polygon_area_m2(coords),
+            "floors": floors,
+            "basements": int(props.get("basements") or 0),
+            "approx_height_m": round(height, 1),
+            "envelope_w": max(2, round(d_lon)),
+            "envelope_d": max(2, round(d_lat)),
+        },
+    }
+
+
+async def _fetch_spanish_cadastre(south: float, west: float, north: float, east: float) -> list:
+    """Query Spanish Cadastre INSPIRE WFS Buildings when within Spain."""
+    import xml.etree.ElementTree as ET
+
+    url = "https://ovc.catastro.meh.es/INSPIRE/wfsBU.aspx"
+    params = {
+        "service": "WFS",
+        "version": "2.0.0",
+        "request": "GetFeature",
+        "typeNames": "bu-ext2d:Building",
+        "srsName": "EPSG:4326",
+        "bbox": f"{south},{west},{north},{east},EPSG:4326",
+        "count": "60",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            res = await client.get(url, params=params)
+            if res.status_code != 200 or "<gml:posList" not in res.text:
+                return []
+            root = ET.fromstring(res.text)
+            fps = []
+            for idx, bldg in enumerate(root.iter()):
+                if not bldg.tag.endswith("Building"):
+                    continue
+                pos_el = None
+                floors_el = None
+                below_el = None
+                use_el = None
+                for child in bldg.iter():
+                    if child.tag.endswith("posList") and pos_el is None:
+                        pos_el = child
+                    elif child.tag.endswith("numberOfFloorsAboveGround") and child.text:
+                        floors_el = child
+                    elif child.tag.endswith("numberOfFloorsBelowGround") and child.text:
+                        below_el = child
+                    elif child.tag.endswith("currentUse") and child.text:
+                        use_el = child
+                if pos_el is None or not pos_el.text:
+                    continue
+                vals = [float(v) for v in pos_el.text.strip().split()]
+                if len(vals) < 6:
+                    continue
+                coords = [[vals[i + 1], vals[i]] for i in range(0, len(vals) - 1, 2)]
+                floors = int(float(floors_el.text)) if floors_el is not None else 2
+                basements = int(float(below_el.text)) if below_el is not None else 0
+                fps.append(_make_footprint_dict(
+                    f"catastro-{idx}-{round(coords[0][1], 5)}",
+                    coords,
+                    {
+                        "name": None,
+                        "levels": floors,
+                        "floors": floors,
+                        "basements": basements,
+                        "building": (use_el.text.split("/")[-1] if use_el is not None and use_el.text else "residential"),
+                        "source": "catastro",
+                    },
+                ))
+            return fps
+    except Exception:
+        return []
+
+
+async def _fetch_us_fema_structures(south: float, west: float, north: float, east: float) -> list:
+    """Query US FEMA USA Structures ArcGIS FeatureServer when within United States."""
+    url = "https://services2.arcgis.com/FQgQ1t4F9zN0r3M4/arcgis/rest/services/USA_Structures_View/FeatureServer/0/query"
+    params = {
+        "geometry": f"{west},{south},{east},{north}",
+        "geometryType": "esriGeometryEnvelope",
+        "inSR": "4326",
+        "spatialRel": "esriSpatialRelIntersects",
+        "outFields": "HEIGHT,OCC_CLS,SQMETERS",
+        "returnGeometry": "true",
+        "outSR": "4326",
+        "resultRecordCount": "60",
+        "f": "json",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            res = await client.get(url, params=params)
+            if res.status_code != 200:
+                return []
+            data = res.json()
+            fps = []
+            for idx, feat in enumerate(data.get("features", [])):
+                rings = feat.get("geometry", {}).get("rings", [])
+                if not rings or len(rings[0]) < 3:
+                    continue
+                attrs = feat.get("attributes", {})
+                h = float(attrs.get("HEIGHT") or 0)
+                floors = max(1, round(h / 3.0)) if h > 0 else 2
+                fps.append(_make_footprint_dict(
+                    f"fema-{idx}-{round(rings[0][0][1], 5)}",
+                    rings[0],
+                    {
+                        "height": h or None,
+                        "floors": floors,
+                        "area_m2": float(attrs.get("SQMETERS") or 0) or None,
+                        "building": (str(attrs.get("OCC_CLS") or "yes")).lower(),
+                        "source": "fema",
+                    },
+                ))
+            return fps
+    except Exception:
+        return []
+
+
+# ── Footprint proxy (Spanish Cadastre -> US FEMA -> OSM Overpass) ─────────────
 @router.get("/footprint", response_model=FootprintResponse)
 async def footprint_at_point(
     lat: float = Query(...),
@@ -482,25 +639,35 @@ async def footprint_at_point(
     if cached:
         return FootprintResponse.model_validate_json(cached)
 
-    query = f"""[out:json][timeout:15];
+    d_lat = 0.00028
+    d_lon = 0.00035
+    fps: list = []
+
+    if _in_spain(lat, lon):
+        fps = await _fetch_spanish_cadastre(lat - d_lat, lon - d_lon, lat + d_lat, lon + d_lon)
+    elif _in_us(lat, lon):
+        fps = await _fetch_us_fema_structures(lat - d_lat, lon - d_lon, lat + d_lat, lon + d_lon)
+
+    if not fps:
+        query = f"""[out:json][timeout:15];
 way["building"](around:30,{lat},{lon});
 (._; >;);
 out body;"""
-    try:
-        async with httpx.AsyncClient(timeout=20) as client:
-            res = await client.post(
-                "https://overpass-api.de/api/interpreter",
-                data={"data": query},
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
-            res.raise_for_status()
-            raw = res.json()
-            fps = _parse_overpass(raw)
-            resp = FootprintResponse(footprints=fps, count=len(fps))
-            _cache_set(cache_key, resp.model_dump_json(), ex=86400)
-            return resp
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Overpass error: {exc}")
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                res = await client.post(
+                    "https://overpass-api.de/api/interpreter",
+                    data={"data": query},
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                res.raise_for_status()
+                fps = _parse_overpass(res.json())
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Overpass error: {exc}")
+
+    resp = FootprintResponse(footprints=fps, count=len(fps))
+    _cache_set(cache_key, resp.model_dump_json(), ex=86400)
+    return resp
 
 
 @router.get("/footprint/bbox", response_model=FootprintResponse)
@@ -508,21 +675,32 @@ async def footprint_bbox(
     south: float, west: float, north: float, east: float,
     _: User = Depends(get_current_user),
 ):
-    query = f"""[out:json][timeout:25];
+    c_lat = (south + north) * 0.5
+    c_lon = (west + east) * 0.5
+    fps: list = []
+
+    if _in_spain(c_lat, c_lon):
+        fps = await _fetch_spanish_cadastre(south, west, north, east)
+    elif _in_us(c_lat, c_lon):
+        fps = await _fetch_us_fema_structures(south, west, north, east)
+
+    if not fps:
+        query = f"""[out:json][timeout:25];
 way["building"]({south},{west},{north},{east});
 (._; >;);
 out body;"""
-    try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            res = await client.post(
-                "https://overpass-api.de/api/interpreter",
-                data={"data": query},
-            )
-            res.raise_for_status()
-            fps = _parse_overpass(res.json())
-            return FootprintResponse(footprints=fps, count=len(fps))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                res = await client.post(
+                    "https://overpass-api.de/api/interpreter",
+                    data={"data": query},
+                )
+                res.raise_for_status()
+                fps = _parse_overpass(res.json())
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+
+    return FootprintResponse(footprints=fps, count=len(fps))
 
 
 def _parse_overpass(data: dict) -> list:
@@ -541,29 +719,22 @@ def _parse_overpass(data: dict) -> list:
             continue
         tags = way.get("tags", {})
         levels = int(float(tags.get("building:levels", 0) or 0))
+        basements = int(float(tags.get("building:levels:underground", 0) or 0))
         height = float(tags.get("height", 0) or 0)
         floors = levels or (round(height / 3) if height else 2)
-        lons = [c[0] for c in coords]
-        lats = [c[1] for c in coords]
-        avg_lat = sum(lats) / len(lats)
-        cos_lat = math.cos(math.radians(avg_lat))
-        d_lon = (max(lons) - min(lons)) * 111320 * cos_lat
-        d_lat = (max(lats) - min(lats)) * 111320
-        fps.append({
-            "id": f"osm-way-{way['id']}",
-            "coordinates": [coords],
-            "properties": {
+        fps.append(_make_footprint_dict(
+            f"osm-way-{way['id']}",
+            coords,
+            {
                 "name": tags.get("name"),
-                "building:levels": levels or None,
+                "levels": levels or None,
                 "height": height or None,
+                "floors": floors,
+                "basements": basements,
                 "building": tags.get("building"),
                 "source": "osm",
-                "floors": max(1, floors),
-                "approx_height_m": height or floors * 3,
-                "envelope_w": round(d_lon),
-                "envelope_d": round(d_lat),
             },
-        })
+        ))
     return fps
 
 

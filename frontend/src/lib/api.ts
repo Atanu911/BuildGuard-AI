@@ -56,11 +56,18 @@ export const projectsAPI = {
 
 // BIM API
 export const bimAPI = {
-  upload: (projectId: number, file: File, onProgress?: (progress: number) => void) => {
+  upload: (
+    projectId: number,
+    file: File,
+    onProgress?: (progress: number) => void,
+    signal?: AbortSignal
+  ) => {
     const formData = new FormData();
+    formData.append('project_id', String(projectId));
     formData.append('file', file);
-    return api.post(`/projects/${projectId}/bim/upload`, formData, {
+    return api.post('/bim/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      signal,
       onUploadProgress: (e) => {
         if (onProgress && e.total) {
           onProgress(Math.round((e.loaded * 100) / e.total));
@@ -69,6 +76,43 @@ export const bimAPI = {
     });
   },
   list: (projectId: number) => api.get(`/projects/${projectId}/bim`),
+  listModels: (projectId?: number) =>
+    api.get('/bim/models', { params: projectId ? { project_id: projectId } : {} }),
+  getJob: (jobId: number) => api.get(`/bim/jobs/${jobId}`),
+  cancelJob: (jobId: number) => api.post(`/bim/jobs/${jobId}/cancel`),
+  getModel: (modelId: number) => api.get(`/bim/models/${modelId}`),
+  getEntities: (
+    modelId: number,
+    params?: { category?: string; storey?: string; search?: string; limit?: number; offset?: number }
+  ) => api.get(`/bim/models/${modelId}/entities`, { params }),
+  getGeometryBlob: (modelId: number) =>
+    api.get(`/bim/models/${modelId}/geometry`, { responseType: 'blob' }),
+  getStatistics: (modelId: number) => api.get(`/bim/models/${modelId}/statistics`),
+  getCategories: (modelId: number) => api.get(`/bim/models/${modelId}/categories`),
+  getRelationships: (modelId: number, elementId?: number) =>
+    api.get(`/bim/models/${modelId}/relationships`, { params: elementId ? { element_id: elementId } : {} }),
+  runClashDetection: (modelId: number) => api.post(`/bim/models/${modelId}/clash-detection`),
+  getClashes: (modelId: number) => api.get(`/bim/models/${modelId}/clashes`),
+  compareModels: (modelId: number, targetModelId: number) =>
+    api.post(`/bim/models/${modelId}/compare`, { target_model_id: targetModelId }),
+  exportModel: (modelId: number, format: 'json' | 'csv' | 'report' | 'clashes' | 'glb') =>
+    api.get(`/bim/models/${modelId}/export`, { params: { format }, responseType: 'blob' }),
+  createARSession: (data: {
+    project_id: number;
+    bim_model_id: number;
+    device_platform: string;
+    anchor_matrix?: number[];
+    offset_xyz?: number[];
+    rotation_deg?: number;
+    scale_factor?: number;
+    visible_categories?: string[];
+    transparency?: number;
+    alignment_status?: string;
+  }) => api.post('/bim/ar/sessions', data),
+  listARSessions: (projectId: number) => api.get(`/bim/ar/sessions/${projectId}`),
+  integrationsStatus: () => api.get('/bim/integrations/status'),
+  testAps: () => api.post('/bim/integrations/aps/test'),
+  listSpeckleStreams: () => api.get('/bim/integrations/speckle/streams'),
   downloadLatest: (projectId: number) =>
     api.get(`/projects/${projectId}/bim/latest/download`, { responseType: 'blob' }),
 };
@@ -295,6 +339,10 @@ export const settingsAPI = {
     ultralytics_api_key?: string;
     ultralytics_model_url?: string;
     ai_preferred_provider?: string;
+    aps_client_id?: string;
+    aps_client_secret?: string;
+    speckle_server_url?: string;
+    speckle_token?: string;
   }) => api.put('/settings/integrations', data),
 };
 

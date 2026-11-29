@@ -7,7 +7,7 @@ export const ScanUploadPage: React.FC = () => {
   return (
     <UploadWorkspace
       badgeText="Step 02 · As-Built LiDAR Cloud"
-      badgeVariant="purple"
+      badgeVariant="cyan"
       title="Point Cloud Ingestion"
       subtitle="Upload 3D terrestrial laser scans or photogrammetry clouds for voxel cleaning & ICP alignment"
       accept=".ply,.pcd,.las,.laz"

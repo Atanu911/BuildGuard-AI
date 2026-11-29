@@ -119,7 +119,7 @@ def test_authenticated_flow():
     assert drone_caps.status_code == 200
     assert drone_caps.json()["drone_sdk_connected"] is False
 
-    # Honest multi-view validation check (single image rejected cleanly)
+    # Single-photo 3D reconstruction upload supported (and cleaned up)
     import cv2
     import numpy as np
     import io
@@ -132,7 +132,8 @@ def test_authenticated_flow():
         files=[("files", ("one.jpg", io.BytesIO(buf.tobytes()), "image/jpeg"))],
         headers=headers,
     )
-    assert single_res.status_code == 400
+    assert single_res.status_code == 201
+    assert client.delete(f"/api/scans/{single_res.json()['id']}", headers=headers).status_code == 204
 
     # Real OpenCV Multi-View SfM Photogrammetry unit test on projected synthetic 3D scene
     import os

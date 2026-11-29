@@ -17,6 +17,7 @@ from app.models.models import (
     AnalysisJob,
     BIMModel,
     PhotogrammetryJob,
+    PointCloudScan,
     Project,
     User,
 )
@@ -29,7 +30,7 @@ from app.workers.processing_worker import run_analysis_pipeline
 router = APIRouter(prefix="/scans", tags=["Smart Scan Photogrammetry"])
 
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "bmp"}
-VIDEO_EXTS = {"mp4", "mov", "avi", "mkv", "webm"}
+VIDEO_EXTS = {"mp4", "mov", "avi", "mkv", "webm", "m4v"}
 
 
 @router.get("/capabilities")
@@ -65,7 +66,8 @@ async def upload_mobile_scan(
     if not files:
         raise HTTPException(status_code=400, detail="Please upload multiple photographs or a site video.")
 
-    media_type = "images"
+    video_count = 0
+    image_count = 0
     saved_paths: List[str] = []
     ts = int(datetime.now().timestamp())
     upload_folder = os.path.join(settings.UPLOAD_DIR, "smart_scans", f"proj_{project_id}_{ts}")
@@ -74,8 +76,10 @@ async def upload_mobile_scan(
     for idx, f in enumerate(files):
         ext = f.filename.split(".")[-1].lower() if f.filename and "." in f.filename else ""
         if ext in VIDEO_EXTS:
-            media_type = "video"
-        elif ext not in IMAGE_EXTS:
+            video_count += 1
+        elif ext in IMAGE_EXTS:
+            image_count += 1
+        else:
             raise HTTPException(
                 status_code=400,
                 detail=f"Unsupported media '.{ext}'. Supported: JPG, PNG, WEBP, MP4, MOV, AVI, WEBM",
@@ -86,11 +90,12 @@ async def upload_mobile_scan(
             shutil.copyfileobj(f.file, buf)
         saved_paths.append(dest)
 
-    if media_type == "images" and len(saved_paths) < 2:
-        raise HTTPException(
-            status_code=400,
-            detail="Multi-view 3D reconstruction requires at least 2 overlapping photographs (or a continuous video walkthrough).",
-        )
+    if video_count > 0 and image_count > 0:
+        media_type = "video_and_photos"
+    elif video_count > 0:
+        media_type = "video"
+    else:
+        media_type = "images"
 
     job = PhotogrammetryJob(
         project_id=project_id,
@@ -99,7 +104,7 @@ async def upload_mobile_scan(
         media_type=media_type,
         status="uploaded",
         input_files_json=json.dumps(saved_paths),
-        frame_count=len(saved_paths) if media_type == "images" else 0,
+        frame_count=image_count,
         floor_label=floor_label,
         inspection_date=datetime.now(timezone.utc),
         created_by_id=current_user.id,
@@ -135,7 +140,7 @@ def process_mobile_scan(
     if not job:
         raise HTTPException(status_code=404, detail="Scan job not found")
 
-    job.status = "matching_features"
+    job.status = "extracting_frames" if job.media_type in ("video", "video_and_photos") else "matching_features"
     job.error_message = None
     db.commit()
     db.refresh(job)
@@ -232,9 +237,10 @@ def download_reconstructed_ply(
             import open3d as o3d
             cloud = o3d.io.read_point_cloud(src_path)
             o3d.io.write_point_cloud(pcd_path, cloud)
-            return FileResponse(pcd_path, filename=os.path.basename(pcd_path), media_type="application/octet-stream")
         except Exception:
-            pass
+            points, colors = PhotogrammetryService.load_ply_preview_points(src_path, max_points=50000)
+            PhotogrammetryService.write_ascii_pcd(pcd_path, points, colors)
+        return FileResponse(pcd_path, filename=os.path.basename(pcd_path), media_type="application/octet-stream")
 
     return FileResponse(
         src_path,
@@ -315,3 +321,90 @@ def generate_mesh(
     background_tasks.add_task(process_mesh_job, settings.get_db_session_factory, job.id)
 
     return job
+
+
+@router.post("/{scan_id}/construction-plan")
+def get_or_refresh_construction_plan(
+    scan_id: int,
+    payload: Optional[dict] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return (or compute on demand) construction materials, MEP pipelining, and site sensors/APIs for a scanned photo/video."""
+    job = db.query(PhotogrammetryJob).filter(PhotogrammetryJob.id == scan_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Photogrammetry job not found")
+
+    refresh = bool((payload or {}).get("refresh"))
+    metrics: dict = {}
+    try:
+        metrics = json.loads(job.metrics_json or "{}")
+    except Exception:
+        metrics = {}
+
+    if not refresh and metrics.get("construction_plan"):
+        return metrics["construction_plan"]
+
+    project = db.query(Project).filter(Project.id == job.project_id).first()
+    input_files = json.loads(job.input_files_json or "[]")
+    frames_dir = os.path.join(settings.UPLOAD_DIR, "reconstructions", f"job_{job.id}", "frames")
+    frame_paths: List[str] = []
+    if os.path.isdir(frames_dir):
+        frame_paths = [
+            os.path.join(frames_dir, fn)
+            for fn in sorted(os.listdir(frames_dir))
+            if fn.lower().endswith((".jpg", ".jpeg", ".png"))
+        ]
+    if not frame_paths:
+        frame_paths = [p for p in input_files if os.path.exists(p)]
+
+    plan = PhotogrammetryService.analyze_construction_requirements(
+        image_paths=frame_paths,
+        project_name=project.name if project else f"Project #{job.project_id}",
+        project_location=project.location if project else "",
+        num_floors=project.num_floors if project else 4,
+        construction_stage=project.construction_stage if project else "Superstructure",
+        floor_label=job.floor_label or "General Site",
+        media_type=job.media_type,
+    )
+    metrics["construction_plan"] = plan
+    job.metrics_json = json.dumps(metrics)
+    db.commit()
+    return plan
+
+
+@router.delete("/{scan_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_photogrammetry_scan(
+    scan_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a Smart Scan / DroneVision photogrammetry job and its generated 3D assets."""
+    job = db.query(PhotogrammetryJob).filter(PhotogrammetryJob.id == scan_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Photogrammetry job not found")
+
+    # Remove uploaded source files and reconstruction workspace directory if present
+    work_dir = os.path.join(settings.UPLOAD_DIR, "reconstructions", f"job_{job.id}")
+    if os.path.isdir(work_dir):
+        shutil.rmtree(work_dir, ignore_errors=True)
+    for src_path in json.loads(job.input_files_json or "[]"):
+        if src_path and os.path.isfile(src_path):
+            try:
+                os.remove(src_path)
+            except OSError:
+                pass
+
+    linked_scan_id = job.linked_scan_id
+    db.delete(job)
+    db.flush()
+
+    if linked_scan_id:
+        for aj in db.query(AnalysisJob).filter(AnalysisJob.scan_id == linked_scan_id).all():
+            aj.scan_id = None
+        linked_scan = db.query(PointCloudScan).filter(PointCloudScan.id == linked_scan_id).first()
+        if linked_scan:
+            db.delete(linked_scan)
+
+    db.commit()
+    return None

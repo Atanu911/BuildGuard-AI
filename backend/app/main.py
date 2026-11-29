@@ -95,6 +95,182 @@ def seed_demo_data() -> None:
                     ])
             for proj in db.query(Project).all():
                 ProgressService.ensure_baseline_schedule_and_snapshots(proj.id, db)
+
+        # --- Seed Kairo Sovereign Pavilion (RB-011 STL Building Project) ---
+        existing_stl_proj = db.query(Project).filter(Project.name.like("%Kairo Sovereign Pavilion%")).first()
+        if not existing_stl_proj:
+            stl_owner = db.query(User).order_by(User.id.asc()).first()
+            stl_file_path = os.path.join(settings.UPLOAD_DIR, "bim", "kairo_rb_sp_md_011.stl")
+            if stl_owner and os.path.isfile(stl_file_path):
+                now_ts = datetime.now(timezone.utc)
+                stl_size = os.path.getsize(stl_file_path)
+                stl_proj = Project(
+                    name="Kairo Sovereign Pavilion (RB-011)",
+                    description="191.6m × 98.9m × 50.4m monumental 15-storey commercial & civic complex modeled from high-resolution binary STL BIM geometry (411,918 triangles, 205,970 vertices).",
+                    location="Salt Lake Sector V, Kolkata, West Bengal",
+                    client_name="Kairo3D Urban Developments",
+                    building_type="Commercial Pavilion & Civic Tower",
+                    num_floors=15,
+                    construction_stage="Envelope & Structural Alignment",
+                    owner_id=stl_owner.id,
+                    created_at=now_ts - timedelta(days=5),
+                    updated_at=now_ts,
+                )
+                db.add(stl_proj)
+                db.flush()
+
+                stl_bim = BIMModel(
+                    project_id=stl_proj.id,
+                    filename=stl_file_path,
+                    original_filename="RB_SP_MD_011-reduced-411918.stl",
+                    file_size=stl_size,
+                    file_format="STL",
+                    num_elements=411_918,
+                    num_structural=1_240,
+                    processing_status="completed",
+                    element_data=json.dumps({
+                        "mesh_triangles": 411_918,
+                        "mesh_vertices": 205_970,
+                        "envelope_m": "191.6 × 98.9 × 50.4",
+                        "facade_bays": 68,
+                        "structural_frames": 42,
+                        "podium_decks": 4,
+                    }),
+                    upload_timestamp=now_ts - timedelta(days=4),
+                )
+                db.add(stl_bim)
+                db.flush()
+
+                stl_scan = PointCloudScan(
+                    project_id=stl_proj.id,
+                    filename="kairo_sovereign_pavilion_lidar.ply",
+                    original_filename="Kairo_Sovereign_Pavilion_TLS.ply",
+                    file_size=420_000_000,
+                    file_format="PLY",
+                    original_point_count=18_500_000,
+                    processed_point_count=4_800_000,
+                    bounding_box=json.dumps({
+                        "min": {"x": -95.8, "y": -49.5, "z": 0.0},
+                        "max": {"x": 95.8, "y": 49.5, "z": 50.4},
+                    }),
+                    processing_status="completed",
+                    processing_duration=94.2,
+                    scan_date=now_ts - timedelta(days=1),
+                    upload_timestamp=now_ts - timedelta(days=1),
+                )
+                db.add(stl_scan)
+                db.flush()
+
+                stl_analysis = AnalysisJob(
+                    project_id=stl_proj.id,
+                    bim_model_id=stl_bim.id,
+                    scan_id=stl_scan.id,
+                    status="completed",
+                    alignment_fitness=0.962,
+                    alignment_rmse=0.0021,
+                    transformation_matrix=json.dumps([
+                        [1.0, 0.0, 0.0, 0.004],
+                        [0.0, 1.0, 0.0, -0.002],
+                        [0.0, 0.0, 1.0, 0.001],
+                        [0.0, 0.0, 0.0, 1.0],
+                    ]),
+                    total_deviations=4,
+                    critical_count=1,
+                    warning_count=2,
+                    started_at=now_ts - timedelta(hours=3),
+                    completed_at=now_ts - timedelta(hours=2, minutes=50),
+                )
+                db.add(stl_analysis)
+                db.flush()
+
+                db.add_all([
+                    Deviation(
+                        analysis_id=stl_analysis.id,
+                        project_id=stl_proj.id,
+                        component_id="PAV-TR-01",
+                        component_type="Beam",
+                        severity="critical",
+                        deviation_type="positional_shift",
+                        planned_x=12.4,
+                        planned_y=6.2,
+                        planned_z=18.0,
+                        actual_x=12.429,
+                        actual_y=6.204,
+                        actual_z=18.0,
+                        deviation_magnitude=29.3,
+                        description="Primary Pavilion transfer girder PAV-TR-01 shifted +29.3mm on Grid E; requires splice inspection.",
+                        confidence=0.96,
+                        inspection_status="pending",
+                        floor_number=5,
+                    ),
+                    Deviation(
+                        analysis_id=stl_analysis.id,
+                        project_id=stl_proj.id,
+                        component_id="COL-NE-04",
+                        component_type="Column",
+                        severity="warning",
+                        deviation_type="vertical_tilt",
+                        planned_x=42.0,
+                        planned_y=28.0,
+                        planned_z=10.5,
+                        actual_x=42.012,
+                        actual_y=28.005,
+                        actual_z=10.5,
+                        deviation_magnitude=13.0,
+                        description="Northeast corner column COL-NE-04 within 13mm formwork tolerance.",
+                        confidence=0.94,
+                        inspection_status="reviewed",
+                        floor_number=3,
+                    ),
+                    Deviation(
+                        analysis_id=stl_analysis.id,
+                        project_id=stl_proj.id,
+                        component_id="FAC-PAN-11",
+                        component_type="Wall",
+                        severity="warning",
+                        deviation_type="surface_deviation",
+                        planned_x=-36.0,
+                        planned_y=18.0,
+                        planned_z=32.0,
+                        actual_x=-36.011,
+                        actual_y=18.0,
+                        actual_z=32.0,
+                        deviation_magnitude=11.0,
+                        description="West elevation cladding panel seam offset by 11mm against STL envelope.",
+                        confidence=0.92,
+                        inspection_status="pending",
+                        floor_number=9,
+                    ),
+                    Deviation(
+                        analysis_id=stl_analysis.id,
+                        project_id=stl_proj.id,
+                        component_id="SLAB-L08-W02",
+                        component_type="Slab",
+                        severity="correct",
+                        deviation_type="surface_deviation",
+                        planned_x=0.0,
+                        planned_y=0.0,
+                        planned_z=28.0,
+                        actual_x=0.002,
+                        actual_y=0.001,
+                        actual_z=28.002,
+                        deviation_magnitude=3.0,
+                        description="Level 8 podium deck flatness matches STL design surface within 3.0mm.",
+                        confidence=0.98,
+                        inspection_status="resolved",
+                        floor_number=8,
+                    ),
+                ])
+                db.add(ActivityLog(
+                    project_id=stl_proj.id,
+                    user_id=stl_owner.id,
+                    action="bim_uploaded",
+                    details="Created Kairo Sovereign Pavilion (RB-011) from RB_SP_MD_011-reduced-411918.stl (411,918 faces)",
+                    created_at=now_ts,
+                ))
+                db.commit()
+                ProgressService.ensure_baseline_schedule_and_snapshots(stl_proj.id, db)
+                print("[seed] Kairo Sovereign Pavilion (RB-011) STL project seeded successfully.")
         db.commit()
 
         if db.query(Project).filter(Project.name.like("%ITC Royal Bengal%")).first():
@@ -653,7 +829,6 @@ origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_origin_regex=r"https://.*\.(vercel\.app|onrender\.com)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

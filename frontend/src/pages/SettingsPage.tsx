@@ -44,6 +44,10 @@ export const SettingsPage: React.FC = () => {
   const [mapsKey, setMapsKey] = useState('');
   const [ultralyticsKey, setUltralyticsKey] = useState('');
   const [ultralyticsModelUrl, setUltralyticsModelUrl] = useState('');
+  const [apsClientId, setApsClientId] = useState('');
+  const [apsClientSecret, setApsClientSecret] = useState('');
+  const [speckleServerUrl, setSpeckleServerUrl] = useState('');
+  const [speckleToken, setSpeckleToken] = useState('');
   const [preferredProvider, setPreferredProvider] = useState<'gemini' | 'openai'>('gemini');
   const [savingKeys, setSavingKeys] = useState(false);
 
@@ -118,6 +122,10 @@ export const SettingsPage: React.FC = () => {
         google_maps_api_key?: string;
         ultralytics_api_key?: string;
         ultralytics_model_url?: string;
+        aps_client_id?: string;
+        aps_client_secret?: string;
+        speckle_server_url?: string;
+        speckle_token?: string;
         ai_preferred_provider: string;
       } = { ai_preferred_provider: preferredProvider };
       if (geminiKey.trim()) payload.gemini_api_key = geminiKey.trim();
@@ -126,6 +134,10 @@ export const SettingsPage: React.FC = () => {
       if (mapsKey.trim()) payload.google_maps_api_key = mapsKey.trim();
       if (ultralyticsKey.trim()) payload.ultralytics_api_key = ultralyticsKey.trim();
       if (ultralyticsModelUrl.trim()) payload.ultralytics_model_url = ultralyticsModelUrl.trim();
+      if (apsClientId.trim()) payload.aps_client_id = apsClientId.trim();
+      if (apsClientSecret.trim()) payload.aps_client_secret = apsClientSecret.trim();
+      if (speckleServerUrl.trim()) payload.speckle_server_url = speckleServerUrl.trim();
+      if (speckleToken.trim()) payload.speckle_token = speckleToken.trim();
 
       const res = await settingsAPI.updateIntegrations(payload);
       setGeminiKey('');
@@ -134,6 +146,10 @@ export const SettingsPage: React.FC = () => {
       setMapsKey('');
       setUltralyticsKey('');
       setUltralyticsModelUrl('');
+      setApsClientId('');
+      setApsClientSecret('');
+      setSpeckleServerUrl('');
+      setSpeckleToken('');
       loadDiagnostics();
       const updatedCount = res.data?.updated_keys?.length ?? 0;
       toast.success(
@@ -435,6 +451,82 @@ export const SettingsPage: React.FC = () => {
                     ? integrations.api_keys.ultralytics.model_url
                     : 'https://hub.ultralytics.com/models/... (optional)'
                 }
+                className="input-field py-2 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          {/* AUTODESK PLATFORM SERVICES (APS) */}
+          <div className="p-4 rounded-2xl bg-bg-secondary border border-white/10 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-text-primary flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-accent-cyan" />
+                Autodesk Platform Services (APS)
+              </span>
+              {integrations?.api_keys?.autodesk_aps?.configured ? (
+                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-severity-success/15 text-severity-success">
+                  {integrations.api_keys.autodesk_aps.masked}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-white/10 text-text-muted">
+                  Optional Cloud BIM
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-text-muted leading-relaxed">
+              OAuth2 credentials from aps.autodesk.com (<code className="font-mono text-text-secondary">APS_CLIENT_ID</code> & <code className="font-mono text-text-secondary">APS_CLIENT_SECRET</code>).
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={apsClientId}
+                onChange={(e) => setApsClientId(e.target.value)}
+                placeholder="APS Client ID"
+                className="input-field py-2 text-xs font-mono"
+              />
+              <input
+                type="password"
+                value={apsClientSecret}
+                onChange={(e) => setApsClientSecret(e.target.value)}
+                placeholder="APS Client Secret"
+                className="input-field py-2 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          {/* SPECKLE BIM DATA EXCHANGE */}
+          <div className="p-4 rounded-2xl bg-bg-secondary border border-white/10 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-text-primary flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-accent-cyan" />
+                Speckle BIM Data Exchange
+              </span>
+              {integrations?.api_keys?.speckle?.configured ? (
+                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-severity-success/15 text-severity-success">
+                  {integrations.api_keys.speckle.masked}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-white/10 text-text-muted">
+                  Optional
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-text-muted leading-relaxed">
+              Speckle Server URL & Personal Access Token (<code className="font-mono text-text-secondary">SPECKLE_SERVER_URL</code>, <code className="font-mono text-text-secondary">SPECKLE_TOKEN</code>).
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={speckleServerUrl}
+                onChange={(e) => setSpeckleServerUrl(e.target.value)}
+                placeholder={integrations?.api_keys?.speckle?.server_url || 'https://app.speckle.systems'}
+                className="input-field py-2 text-xs font-mono"
+              />
+              <input
+                type="password"
+                value={speckleToken}
+                onChange={(e) => setSpeckleToken(e.target.value)}
+                placeholder="Speckle Personal Access Token"
                 className="input-field py-2 text-xs font-mono"
               />
             </div>

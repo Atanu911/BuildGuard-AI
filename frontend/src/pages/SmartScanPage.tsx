@@ -335,6 +335,9 @@ export const SmartScanPage: React.FC = () => {
             clearInterval(poll);
             setProcessingId(null);
             loadJobs(selectedProjectId);
+            fetchProjects().catch(() => {});
+            localStorage.setItem('bg_last_upload_sync', `${selectedProjectId}:${Date.now()}`);
+            window.dispatchEvent(new CustomEvent('buildguard:upload-updated', { detail: { projectId: selectedProjectId, kind: 'scan' } }));
             if (st.status === 'completed') {
               toast.success(`Reconstructed ${st.point_count?.toLocaleString()} 3D points (${st.engine_used})`);
             } else {

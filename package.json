@@ -4,10 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "postinstall": "npm --prefix frontend install",
-    "dev": "npm --prefix frontend run dev",
+    "dev": "node scripts/dev.mjs",
     "dev:frontend": "npm --prefix frontend run dev",
-    "start": "node scripts/start.mjs",
+    "start": "node scripts/dev.mjs",
     "build": "npm --prefix frontend run build",
     "preview": "npm --prefix frontend run preview",
     "start:backend": "python -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000",

@@ -36,7 +36,13 @@ class IntegrationsUpdatePayload(BaseModel):
     openai_api_key: Optional[str] = None
     openweather_api_key: Optional[str] = None
     google_maps_api_key: Optional[str] = None
+    ultralytics_api_key: Optional[str] = None
+    ultralytics_model_url: Optional[str] = None
     ai_preferred_provider: Optional[str] = None
+    aps_client_id: Optional[str] = None
+    aps_client_secret: Optional[str] = None
+    speckle_server_url: Optional[str] = None
+    speckle_token: Optional[str] = None
 
 
 def _mask_key(val: str) -> str:
@@ -109,6 +115,19 @@ def get_integrations_status(current_user: User = Depends(get_current_user)) -> D
     openai_key = app_settings.OPENAI_API_KEY or os.environ.get("OPENAI_API_KEY", "")
     weather_key = app_settings.OPENWEATHER_API_KEY or os.environ.get("OPENWEATHER_API_KEY", "")
     maps_key = app_settings.GOOGLE_MAPS_API_KEY or os.environ.get("GOOGLE_MAPS_API_KEY", "")
+    ul_key = app_settings.ULTRALYTICS_API_KEY or os.environ.get("ULTRALYTICS_API_KEY", "")
+    ul_model_url = app_settings.ULTRALYTICS_MODEL_URL or os.environ.get("ULTRALYTICS_MODEL_URL", "")
+    aps_id = app_settings.APS_CLIENT_ID or os.environ.get("APS_CLIENT_ID", "")
+    aps_secret = app_settings.APS_CLIENT_SECRET or os.environ.get("APS_CLIENT_SECRET", "")
+    speckle_url = app_settings.SPECKLE_SERVER_URL or os.environ.get("SPECKLE_SERVER_URL", "https://app.speckle.systems")
+    speckle_token = app_settings.SPECKLE_TOKEN or os.environ.get("SPECKLE_TOKEN", "")
+
+    speckle_sdk_ok = False
+    try:
+        import specklepy  # noqa: F401
+        speckle_sdk_ok = True
+    except ImportError:
+        pass
 
     open3d_ver = None
     try:
@@ -125,7 +144,20 @@ def get_integrations_status(current_user: User = Depends(get_current_user)) -> D
         pass
 
     colmap_bin = app_settings.COLMAP_BINARY or shutil.which("colmap")
-    yolo_ready = os.path.exists(app_settings.YOLO_DEFECT_MODEL_PATH)
+    pycolmap_ver = None
+    try:
+        import pycolmap
+        pycolmap_ver = getattr(pycolmap, "__version__", "installed")
+    except ImportError:
+        pass
+    yolo_weights_present = os.path.exists(app_settings.YOLO_DEFECT_MODEL_PATH)
+    ultralytics_ok = False
+    try:
+        import ultralytics  # noqa: F401
+        import torch  # noqa: F401
+        ultralytics_ok = True
+    except ImportError:
+        pass
 
     return {
         "api_keys": {
@@ -155,6 +187,28 @@ def get_integrations_status(current_user: User = Depends(get_current_user)) -> D
                 "required": False,
                 "purpose": "Optional interactive site GIS / geolocation map overlay",
             },
+            "ultralytics": {
+                "configured": bool(ul_key),
+                "valid_format": bool(ul_key.startswith("ul_")),
+                "masked": _mask_key(ul_key),
+                "model_url": ul_model_url,
+                "required": False,
+                "purpose": "Ultralytics Platform Cloud YOLO Inference API (fallback/complement to defect_yolo.pt)",
+            },
+            "autodesk_aps": {
+                "configured": bool(aps_id and aps_secret),
+                "masked": _mask_key(aps_id),
+                "required": False,
+                "purpose": "Autodesk Platform Services (APS) Model Derivative & Cloud BIM API",
+            },
+            "speckle": {
+                "configured": bool(speckle_token),
+                "masked": _mask_key(speckle_token),
+                "server_url": speckle_url,
+                "sdk_installed": speckle_sdk_ok,
+                "required": False,
+                "purpose": "Speckle BIM Data Exchange & Stream Sync",
+            },
         },
         "ai_preferred_provider": app_settings.AI_PREFERRED_PROVIDER,
         "local_engines": {
@@ -163,8 +217,16 @@ def get_integrations_status(current_user: User = Depends(get_current_user)) -> D
             "wikipedia_rest_api": {"active": True, "note": "Live API enabled (no key needed)"},
             "bsdd_api": {"active": True, "note": "buildingSMART Data Dictionary API (no key needed)"},
             "ifcopenshell": {"active": ifc_available},
-            "colmap": {"active": bool(colmap_bin)},
-            "yolo_weights": {"active": yolo_ready, "path": app_settings.YOLO_DEFECT_MODEL_PATH},
+            "colmap": {
+                "active": bool(colmap_bin or pycolmap_ver),
+                "version": f"pycolmap {pycolmap_ver}" if pycolmap_ver else ("CLI" if colmap_bin else "Not Installed"),
+            },
+            "yolo_weights": {
+                "active": bool(yolo_weights_present or ultralytics_ok),
+                "custom_weights": yolo_weights_present,
+                "path": app_settings.YOLO_DEFECT_MODEL_PATH,
+                "mode": "YOLOv8 Custom Weights" if yolo_weights_present else ("OpenCV Structural CV + Ultralytics YOLOv8 Hybrid" if ultralytics_ok else "Not Installed"),
+            },
         },
     }
 
@@ -201,10 +263,46 @@ def update_integrations(
         os.environ["GOOGLE_MAPS_API_KEY"] = val
         env_updates["GOOGLE_MAPS_API_KEY"] = val
 
+    if payload.ultralytics_api_key is not None and payload.ultralytics_api_key.strip():
+        val = payload.ultralytics_api_key.strip()
+        app_settings.ULTRALYTICS_API_KEY = val
+        os.environ["ULTRALYTICS_API_KEY"] = val
+        env_updates["ULTRALYTICS_API_KEY"] = val
+
+    if payload.ultralytics_model_url is not None and payload.ultralytics_model_url.strip():
+        val = payload.ultralytics_model_url.strip()
+        app_settings.ULTRALYTICS_MODEL_URL = val
+        os.environ["ULTRALYTICS_MODEL_URL"] = val
+        env_updates["ULTRALYTICS_MODEL_URL"] = val
+
     if payload.ai_preferred_provider in ("gemini", "openai"):
         app_settings.AI_PREFERRED_PROVIDER = payload.ai_preferred_provider
         os.environ["AI_PREFERRED_PROVIDER"] = payload.ai_preferred_provider
         env_updates["AI_PREFERRED_PROVIDER"] = payload.ai_preferred_provider
+
+    if payload.aps_client_id is not None and payload.aps_client_id.strip():
+        val = payload.aps_client_id.strip()
+        app_settings.APS_CLIENT_ID = val
+        os.environ["APS_CLIENT_ID"] = val
+        env_updates["APS_CLIENT_ID"] = val
+
+    if payload.aps_client_secret is not None and payload.aps_client_secret.strip():
+        val = payload.aps_client_secret.strip()
+        app_settings.APS_CLIENT_SECRET = val
+        os.environ["APS_CLIENT_SECRET"] = val
+        env_updates["APS_CLIENT_SECRET"] = val
+
+    if payload.speckle_server_url is not None and payload.speckle_server_url.strip():
+        val = payload.speckle_server_url.strip()
+        app_settings.SPECKLE_SERVER_URL = val
+        os.environ["SPECKLE_SERVER_URL"] = val
+        env_updates["SPECKLE_SERVER_URL"] = val
+
+    if payload.speckle_token is not None and payload.speckle_token.strip():
+        val = payload.speckle_token.strip()
+        app_settings.SPECKLE_TOKEN = val
+        os.environ["SPECKLE_TOKEN"] = val
+        env_updates["SPECKLE_TOKEN"] = val
 
     if env_updates:
         _write_env_keys(env_updates)

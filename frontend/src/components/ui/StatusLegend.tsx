@@ -29,8 +29,8 @@ export const StatusLegend: React.FC<StatusLegendProps> = ({
   }
 
   return (
-    <div className={`space-y-2 text-[11px] ${className}`}>
-      {title && <p className="font-semibold text-white mb-1">{title}</p>}
+    <div className={`space-y-2 text-xs ${className}`}>
+      {title && <p className="font-semibold text-slate-900 dark:text-white mb-1.5">{title}</p>}
       {ORDERED_STATUS_SPECS.map((spec) => (
         <div key={spec.key} title={spec.meaning} className="flex items-start gap-2">
           <span

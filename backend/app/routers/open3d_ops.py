@@ -13,9 +13,17 @@ from app.config import settings
 from app.core.authentication import get_current_user
 from app.database import get_db
 from app.models.models import User
-from app.services.open3d_service import Open3DService
+from app.services.open3d_service import Open3DService, o3d
 
 router = APIRouter(prefix="/open3d", tags=["Open3D 3D Geometry Engine"])
+
+
+def _require_open3d() -> None:
+    if o3d is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Open3D C++ geometry engine is not installed in this Python runtime. Architectural cloud & GLB endpoints still run via Trimesh fallback.",
+        )
 
 
 class Open3DOperationParams(BaseModel):
@@ -67,6 +75,7 @@ def segment_structural_planes(
     current_user: User = Depends(get_current_user),
 ):
     """Run Open3D iterative RANSAC plane segmentation to measure slab flatness and wall plumbness."""
+    _require_open3d()
     return Open3DService.segment_structural_planes(
         project_id=project_id,
         db=db,
@@ -83,6 +92,7 @@ def cluster_structural_components(
     current_user: User = Depends(get_current_user),
 ):
     """Run Open3D DBSCAN spatial clustering to extract columns, walls, and slab assemblies."""
+    _require_open3d()
     return Open3DService.cluster_structural_components(
         project_id=project_id,
         db=db,
@@ -100,6 +110,7 @@ def reconstruct_poisson_mesh(
     current_user: User = Depends(get_current_user),
 ):
     """Run Open3D Poisson Surface Reconstruction to export a watertight 3D triangle mesh."""
+    _require_open3d()
     return Open3DService.reconstruct_poisson_mesh(
         project_id=project_id,
         db=db,
@@ -135,6 +146,7 @@ def compute_distance_heatmap(
     current_user: User = Depends(get_current_user),
 ):
     """Compute Open3D Cloud-to-BIM point cloud distance heatmap colored by BuildGuard tolerance tiers."""
+    _require_open3d()
     return Open3DService.compute_cloud_distance_heatmap(
         project_id=project_id,
         db=db,
@@ -150,6 +162,7 @@ def analyze_visibility_occlusion(
     current_user: User = Depends(get_current_user),
 ):
     """Run Open3D Hidden Point Removal (HPR) to audit LiDAR/Drone visibility vs blindspot occlusions."""
+    _require_open3d()
     return Open3DService.analyze_visibility_occlusion(
         project_id=project_id,
         db=db,
@@ -166,6 +179,7 @@ def reconstruct_ball_pivoting_mesh(
     current_user: User = Depends(get_current_user),
 ):
     """Run Open3D Ball-Pivoting Algorithm (BPA) for sharp-edge structural mesh reconstruction."""
+    _require_open3d()
     return Open3DService.reconstruct_ball_pivoting_mesh(
         project_id=project_id,
         db=db,
@@ -200,6 +214,7 @@ def run_multiway_scan_stitching(
     current_user: User = Depends(get_current_user),
 ):
     """Run Open3D Multiway PoseGraph Levenberg-Marquardt loop-closure optimization across sector scans."""
+    _require_open3d()
     return Open3DService.run_multiway_scan_stitching(
         project_id=project_id,
         db=db,

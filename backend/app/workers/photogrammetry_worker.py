@@ -7,30 +7,39 @@ from app.services.photogrammetry_service import PhotogrammetryError, Photogramme
 
 
 def process_photogrammetry_job(db_session_factory, job_id: int) -> None:
-    """Run Smart Scan or DroneVision multi-view reconstruction asynchronously."""
-    from app.models.models import ActivityLog, PhotogrammetryJob, PointCloudScan
+    """Run Smart Scan or DroneVision reconstruction + AI construction materials/pipelining analysis."""
+    from app.models.models import ActivityLog, PhotogrammetryJob, PointCloudScan, Project
 
     db = db_session_factory()
     try:
         job = db.query(PhotogrammetryJob).filter(PhotogrammetryJob.id == job_id).first()
         if not job:
             return
+        project = db.query(Project).filter(Project.id == job.project_id).first()
 
         input_files = json.loads(job.input_files_json or "[]")
         work_dir = os.path.join(settings.UPLOAD_DIR, "reconstructions", f"job_{job.id}")
         os.makedirs(work_dir, exist_ok=True)
         frames_dir = os.path.join(work_dir, "frames")
-        ply_path = os.path.join(work_dir, f"reconstruction_{job.source_mode}_{job.id}.ply")
+        ply_path = os.path.join(work_dir, f"polycam_camera_scan_{job.id}.ply")
 
-        image_paths = []
-        if job.media_type == "video" and input_files:
+        video_exts = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
+        video_files = [p for p in input_files if os.path.exists(p) and os.path.splitext(p)[1].lower() in video_exts]
+        photo_files = [p for p in input_files if os.path.exists(p) and os.path.splitext(p)[1].lower() not in video_exts]
+
+        image_paths: list[str] = []
+        if video_files:
             job.status = "extracting_frames"
             db.commit()
-            image_paths = PhotogrammetryService.extract_keyframes_from_video(
-                input_files[0], frames_dir, max_frames=20
-            )
-        else:
-            image_paths = [p for p in input_files if os.path.exists(p)]
+            for v_idx, v_path in enumerate(video_files):
+                sub_frames = os.path.join(frames_dir, f"vid_{v_idx}")
+                extracted = PhotogrammetryService.extract_keyframes_from_video(
+                    v_path, sub_frames, max_frames=20
+                )
+                image_paths.extend(extracted)
+
+        # Append all uploaded authenticity / multi-angle photos alongside extracted video keyframes
+        image_paths.extend(photo_files)
 
         job.status = "matching_features"
         job.frame_count = len(image_paths)
@@ -39,18 +48,38 @@ def process_photogrammetry_job(db_session_factory, job_id: int) -> None:
         job.status = "reconstructing"
         db.commit()
 
-        result = PhotogrammetryService.run_reconstruction(image_paths, work_dir, ply_path)
+        result = PhotogrammetryService.run_reconstruction(
+            image_paths,
+            work_dir,
+            ply_path,
+            prefer_polycam=(job.source_mode != "drone"),
+        )
+
+        construction_plan = PhotogrammetryService.analyze_construction_requirements(
+            image_paths=image_paths,
+            project_name=project.name if project else f"Project #{job.project_id}",
+            project_location=project.location if project else "",
+            num_floors=project.num_floors if project else 4,
+            construction_stage=project.construction_stage if project else "Superstructure",
+            floor_label=job.floor_label or "General Site",
+            media_type=job.media_type,
+        )
 
         file_size = os.path.getsize(ply_path) if os.path.exists(ply_path) else 0
         source_type = (
-            "drone_photogrammetry" if job.source_mode == "drone" else "mobile_photogrammetry"
+            "drone_photogrammetry" if job.source_mode == "drone" else "polycam_camera"
+        )
+        friendly_name = (
+            f"Polycam_{len(video_files)}v_{len(photo_files)}p_{job.id}.ply"
+            if job.source_mode != "drone"
+            else os.path.basename(ply_path)
         )
 
-        # Register reconstructed point cloud as a PointCloudScan so existing deviation engine can ingest it directly
+        # Register reconstructed point cloud as a PointCloudScan so Scan & Compare ingests it seamlessly alongside BIM
         scan_record = PointCloudScan(
             project_id=job.project_id,
             filename=ply_path,
-            original_filename=os.path.basename(ply_path),
+            original_filename=friendly_name,
             file_size=file_size,
             file_format="PLY",
             original_point_count=result["point_count"],
@@ -79,6 +108,7 @@ def process_photogrammetry_job(db_session_factory, job_id: int) -> None:
             {
                 "bounding_box": result.get("bounding_box", {}),
                 "ply_size_bytes": file_size,
+                "construction_plan": construction_plan,
             }
         )
         job.error_message = None

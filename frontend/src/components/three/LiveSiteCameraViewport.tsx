@@ -10,6 +10,7 @@ interface LiveSiteCameraViewportProps {
   activeCam: number;
   windSpeedKmh?: number;
   isLandmark?: boolean;
+  numFloors?: number;
 }
 
 const CAMERA_PRESETS: Record<
@@ -58,6 +59,7 @@ export const LiveSiteCameraViewport: React.FC<LiveSiteCameraViewportProps> = ({
   activeCam,
   windSpeedKmh = 24.8,
   isLandmark = false,
+  numFloors,
 }) => {
   return (
     <div className="absolute inset-0">
@@ -78,7 +80,7 @@ export const LiveSiteCameraViewport: React.FC<LiveSiteCameraViewportProps> = ({
           <meshStandardMaterial color="#1f2937" roughness={0.92} />
         </mesh>
 
-        <BuildingModel mode="bim" isLandmark={isLandmark} />
+        <BuildingModel mode="bim" isLandmark={isLandmark} numFloors={numFloors} />
         <TowerCrane
           position={[isLandmark ? 15 : 12, -5, -8]}
           windSpeedKmh={windSpeedKmh}

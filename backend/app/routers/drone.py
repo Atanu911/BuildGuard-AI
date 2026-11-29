@@ -11,15 +11,23 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.core.authentication import get_current_user
 from app.database import SessionLocal, get_db
-from app.models.models import ActivityLog, PhotogrammetryJob, Project, User
-from app.schemas.schemas import PhotogrammetryJobResponse
+from app.models.models import (
+    ActivityLog,
+    DefectInspection,
+    PhotogrammetryJob,
+    Project,
+    SurfaceDefect,
+    User,
+)
+from app.schemas.schemas import PhotogrammetryJobResponse, SurfaceDefectResponse
+from app.services.defect_service import DefectService
 from app.services.photogrammetry_service import PhotogrammetryService
 from app.workers.photogrammetry_worker import process_photogrammetry_job
 
 router = APIRouter(prefix="/drone", tags=["DroneVision"])
 
 IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "bmp"}
-VIDEO_EXTS = {"mp4", "mov", "avi", "mkv", "webm"}
+VIDEO_EXTS = {"mp4", "mov", "avi", "mkv", "webm", "m4v"}
 
 
 @router.get("/capabilities")
@@ -76,12 +84,6 @@ async def upload_drone_capture(
             shutil.copyfileobj(f.file, buf)
         saved_paths.append(dest)
 
-    if media_type == "images" and len(saved_paths) < 2:
-        raise HTTPException(
-            status_code=400,
-            detail="Aerial photogrammetry requires at least 2 overlapping drone photos or an aerial orbit video.",
-        )
-
     job = PhotogrammetryJob(
         project_id=project_id,
         source_mode="drone",
@@ -129,7 +131,7 @@ def process_drone_capture(
     if not job:
         raise HTTPException(status_code=404, detail="Drone capture job not found")
 
-    job.status = "matching_features"
+    job.status = "extracting_frames" if job.media_type == "video" else "matching_features"
     job.error_message = None
     db.commit()
     db.refresh(job)
@@ -337,4 +339,106 @@ def compare_drone_inspections_detailed(
             "Run deviation analysis against BIM model for each inspection separately",
             "Compare deviation counts over time to track construction progress",
         ],
+    }
+
+
+@router.post("/{job_id}/detect-defects")
+def detect_defects_on_drone_capture(
+    job_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Run YOLOv8 + OpenCV Structural Defect AI across captured drone frames/keyframes and log a DefectInspection."""
+    job = db.query(PhotogrammetryJob).filter(
+        PhotogrammetryJob.id == job_id,
+        PhotogrammetryJob.source_mode == "drone",
+    ).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Drone inspection job not found")
+
+    frames_dir = os.path.join(settings.UPLOAD_DIR, "reconstructions", f"job_{job.id}", "frames")
+    frame_paths: List[str] = []
+    if os.path.isdir(frames_dir):
+        frame_paths = [
+            os.path.join(frames_dir, fn)
+            for fn in sorted(os.listdir(frames_dir))
+            if fn.lower().endswith((".jpg", ".jpeg", ".png"))
+        ]
+    if not frame_paths:
+        frame_paths = [p for p in json.loads(job.input_files_json or "[]") if os.path.exists(p)]
+
+    if not frame_paths:
+        raise HTTPException(status_code=400, detail="No aerial image frames found for defect analysis.")
+
+    import cv2
+    sample_frames = frame_paths[:3] if len(frame_paths) <= 3 else [frame_paths[0], frame_paths[len(frame_paths) // 2], frame_paths[-1]]
+    lead_img_path = sample_frames[0]
+    lead_img = cv2.imread(lead_img_path)
+    h, w = lead_img.shape[:2] if lead_img is not None else (720, 1280)
+
+    status_info = DefectService.get_model_status()
+    active_engine = status_info.get("active_engine", "opencv_structural_cv_hybrid")
+    detector = DefectService.get_detector()
+
+    insp = DefectInspection(
+        project_id=job.project_id,
+        title=f"DroneVision Aerial Scan: {job.title}",
+        image_filename=os.path.basename(lead_img_path),
+        image_path=lead_img_path,
+        floor_number=1,
+        location_label=job.floor_label or "Roof / Facade",
+        inspection_date=job.inspection_date or datetime.now(timezone.utc),
+        model_engine=active_engine,
+        model_status="ready",
+        image_width=w,
+        image_height=h,
+        defect_count=0,
+        created_by_id=current_user.id,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(insp)
+    db.flush()
+
+    created_objs: List[SurfaceDefect] = []
+    for f_idx, fpath in enumerate(sample_frames):
+        for pred in detector.predict(fpath):
+            d = SurfaceDefect(
+                inspection_id=insp.id,
+                project_id=job.project_id,
+                category=pred["category"],
+                severity=pred["severity"],
+                confidence=pred["confidence"],
+                bbox_x=pred["bbox_x"],
+                bbox_y=pred["bbox_y"],
+                bbox_w=pred["bbox_w"],
+                bbox_h=pred["bbox_h"],
+                source=pred.get("source", "opencv_structural_cv"),
+                description=f"[Aerial Frame {f_idx + 1}] {pred['description']}",
+            )
+            db.add(d)
+            created_objs.append(d)
+
+    db.flush()
+    confs = [d.confidence for d in created_objs if d.confidence is not None]
+    annotated_path = os.path.join(
+        os.path.dirname(lead_img_path),
+        f"drone_annotated_{insp.id}.jpg",
+    )
+    rendered = DefectService.render_annotated_image(
+        lead_img_path,
+        [SurfaceDefectResponse.model_validate(x).model_dump() for x in created_objs],
+        annotated_path,
+    )
+    insp.annotated_image_path = rendered
+    insp.defect_count = len(created_objs)
+    insp.avg_confidence = round(sum(confs) / len(confs), 4) if confs else None
+    db.commit()
+
+    return {
+        "inspection_id": insp.id,
+        "job_id": job.id,
+        "model_engine": active_engine,
+        "frames_analyzed": len(sample_frames),
+        "defects_found": len(created_objs),
+        "defects": [SurfaceDefectResponse.model_validate(x).model_dump() for x in created_objs],
     }
