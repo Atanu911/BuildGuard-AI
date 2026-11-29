@@ -1,0 +1,34 @@
+{
+  "name": "BuildGuard AI",
+  "short_name": "BuildGuard",
+  "description": "AI-Powered 3D Construction Monitoring & Urban Scan 3D Intelligence Platform",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#050509",
+  "theme_color": "#050509",
+  "categories": ["business", "utilities"],
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Dashboard",
+      "short_name": "Dashboard",
+      "url": "/dashboard",
+      "description": "Open project dashboard"
+    },
+    {
+      "name": "Urban Scan 3D",
+      "short_name": "Urban Scan",
+      "url": "/urban-scan",
+      "description": "Pick any building on Earth and rebuild it in 3D"
+    }
+  ]
+}
