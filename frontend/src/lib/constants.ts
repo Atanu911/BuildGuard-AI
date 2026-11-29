@@ -63,4 +63,9 @@ export const USER_ROLES = [
   { value: 'inspector', label: 'Inspector' },
 ] as const;
 
-export const API_BASE_URL = '/api';
+const rawViteApiUrl = ((import.meta as any).env?.VITE_API_URL as string | undefined)?.trim().replace(/\/+$/, '');
+export const API_BASE_URL = rawViteApiUrl
+  ? rawViteApiUrl.endsWith('/api')
+    ? rawViteApiUrl
+    : `${rawViteApiUrl}/api`
+  : '/api';
