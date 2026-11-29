@@ -47,9 +47,12 @@ export const useAuthStore = create<AuthState>((set) => ({
     } catch (err: any) {
       const message =
         err.response?.data?.detail ||
-        (err.code === 'ERR_NETWORK'
-          ? 'Cannot reach BuildGuard backend server on port 8000. Please start the backend.'
-          : err.message || 'Login failed. Please verify credentials.');
+        err.response?.data?.error ||
+        (err.response?.status === 405
+          ? 'Backend API is not connected (405). Configure VITE_API_URL or BACKEND_URL to point to your FastAPI backend.'
+          : err.code === 'ERR_NETWORK'
+            ? 'Cannot reach BuildGuard backend server. Please verify the backend is running.'
+            : err.message || 'Login failed. Please verify credentials.');
       set({ error: message, isLoading: false });
       throw new Error(message);
     }
