@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { authAPI } from '@/lib/api';
+import { API_BASE_URL } from '@/lib/constants';
 
 interface User {
   id: number;
@@ -46,6 +47,54 @@ function safeReadToken(): string | null {
   }
 }
 
+function formatErrorValue(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+  if (Array.isArray(value)) {
+    const parts = value
+      .map((item) => formatErrorValue(item))
+      .filter((item): item is string => Boolean(item));
+    return parts.length > 0 ? parts.join(', ') : null;
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const msg = formatErrorValue(record.message ?? record.msg ?? record.detail ?? record.error);
+    if (msg) return msg;
+    const code = formatErrorValue(record.code);
+    if (code) return code;
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function extractAuthError(err: any, fallback: string): string {
+  const status = err?.response?.status;
+  if ((status === 404 || status === 405) && API_BASE_URL === '/api') {
+    return `Backend API is not connected (${status}). Set VITE_API_URL (or BACKEND_URL) to your deployed FastAPI backend URL.`;
+  }
+
+  const data = err?.response?.data;
+  const fromData =
+    formatErrorValue(data?.detail) ||
+    formatErrorValue(data?.error) ||
+    formatErrorValue(data?.message);
+  if (fromData) return fromData;
+
+  if (status === 405) {
+    return 'Backend API rejected POST request (405). Verify VITE_API_URL points to your FastAPI backend.';
+  }
+  if (err?.code === 'ERR_NETWORK') {
+    return 'Cannot reach BuildGuard backend server. Please verify the backend is running.';
+  }
+  return formatErrorValue(err?.message) || fallback;
+}
+
 export const useAuthStore = create<AuthState>((set) => ({
   user: safeReadUser(),
   token: safeReadToken(),
@@ -68,14 +117,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       localStorage.setItem('buildguard_user', JSON.stringify(user));
       set({ user, token: data.access_token, isAuthenticated: true, isLoading: false });
     } catch (err: any) {
-      const message =
-        err.response?.data?.detail ||
-        err.response?.data?.error ||
-        (err.response?.status === 405
-          ? 'Backend API is not connected (405). Configure VITE_API_URL or BACKEND_URL to point to your FastAPI backend.'
-          : err.code === 'ERR_NETWORK'
-            ? 'Cannot reach BuildGuard backend server. Please verify the backend is running.'
-            : err.message || 'Login failed. Please verify credentials.');
+      const message = extractAuthError(err, 'Login failed. Please verify credentials.');
       set({ error: message, isLoading: false });
       throw new Error(message);
     }
@@ -92,7 +134,7 @@ export const useAuthStore = create<AuthState>((set) => ({
 
       set({ user, token: data.access_token, isAuthenticated: true, isLoading: false });
     } catch (err: any) {
-      const message = err.response?.data?.detail || 'Registration failed';
+      const message = extractAuthError(err, 'Registration failed');
       set({ error: message, isLoading: false });
       throw new Error(message);
     }
